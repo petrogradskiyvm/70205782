@@ -2,9 +2,9 @@ from PySide6.QtWidgets import (
     QDialog, QLabel, QMainWindow, QPushButton, QVBoxLayout, QWidget
 )
 
-from UZSV.login import LoginDialog
-from UZSV.help import HelpDialog
-from UZSV.client import ClientError, HttpClient
+from uzsv.login import LoginDialog
+from uzsv.help import HelpDialog
+from uzsv.client import ClientError, HttpClient
 
 class Shell(QMainWindow):
     # Размещение в главном окне элементов навигации и строки состояния
@@ -46,6 +46,8 @@ class Shell(QMainWindow):
     def check_api(self):
         try:
             reply = self.client.call('GET', '/health/live')
-            self.state.setText('API доступен' if reply['status'] == 'live' else 'Проверьте API')
+            # Предотвращает возникновение ошибки KeyError, если сервер вернёт ответ без ключа status.
+            # Дополнительно проверяется, что полученный ответ является словарём.
+            self.state.setText('API доступен' if isinstance(reply, dict) and reply.get('status') == 'live' else 'Проверьте API')
         except ClientError as exc:
             self.state.setText(str(exc))

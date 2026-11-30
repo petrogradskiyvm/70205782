@@ -10,7 +10,7 @@ class LoginDialog(QDialog):
         self.username = QLineEdit()
         self.username.setMaxLength(40)
         self.password = QLineEdit()
-        self.password.setMaxLength(30)
+        self.password.setMaxLength(128)
         self.password.setEchoMode(QLineEdit.EchoMode.Password)
         self.message = QLabel()
         buttons = QDialogButtonBox(

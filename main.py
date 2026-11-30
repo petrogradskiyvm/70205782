@@ -1,6 +1,6 @@
 import sys
 from PySide6.QtWidgets import QApplication
-from UZSV.desktop import Shell
+from uzsv.desktop import Shell
 
 # Точка входа сохраняет оболочку и цикл Qt отдельно от кода окон
 def main():
