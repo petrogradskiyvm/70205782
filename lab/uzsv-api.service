@@ -1,0 +1,22 @@
+[Unit]
+Description=AS UZSV API
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+# Uvicorn запускается под служебной записью и слушает Unix-сокет.
+[Service]
+User=uzsv-api
+Group=www-data
+WorkingDirectory=/opt/uzsv
+RuntimeDirectory=uzsv-api
+RuntimeDirectoryMode=0750
+UMask=0007
+Environment=PGPASSFILE=/etc/uzsv/pgpass
+EnvironmentFile=-/etc/uzsv/api.env
+ExecStart=/opt/uzsv/.venv/bin/python -m uvicorn uzsv.api:app --uds /run/uzsv-api/api.sock
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

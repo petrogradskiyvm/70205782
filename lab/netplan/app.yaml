@@ -1,0 +1,21 @@
+# Интерфейсы Application Server (APP) привязаны к MAC-адресам адаптеров VirtualBox
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    mgmtlab:
+      match: {macaddress: '08:00:27:64:03:01'}
+      set-name: mgmtlab
+      addresses: [10.64.30.10/24]
+    # Сеть выдачи отделена от сети управления
+    issuelab:
+      match: {macaddress: '08:00:27:64:03:02'}
+      set-name: issuelab
+      addresses: [10.64.31.2/28]
+      optional: true
+    # Временный NAT
+    setupnat:
+      match: {macaddress: '08:00:27:64:03:06'}
+      set-name: setupnat
+      dhcp4: true
+      optional: true
