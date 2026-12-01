@@ -1,3 +1,6 @@
+# Модуль графической формы входа в АС УЗСВ.
+# Обеспечивает ввод учётных данных пользователя и передачу введённых значений для последующей аутентификации.
+
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
 )

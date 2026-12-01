@@ -1,3 +1,6 @@
+# Точка входа в десктопное программное обеспечение АС УЗСВ.
+# Отвечает за инициализацию графической среды PySide6, создание главного окна и запуск приложения.
+
 import sys
 from PySide6.QtWidgets import QApplication
 from uzsv.desktop import Shell
