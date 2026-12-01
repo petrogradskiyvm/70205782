@@ -26,7 +26,7 @@ def gateways(request: Request):
             FROM gateways g JOIN sites s ON s.id=g.site_id ORDER BY g.code
         """)
 
-# Представление сегментов отдаёт адреса вместе с назначением и площадкой.
+# Представление сегментов отдает адреса вместе с назначением и площадкой.
 @router.get("/segments")
 def segments(request: Request):
     with connect() as db:

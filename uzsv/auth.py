@@ -32,8 +32,8 @@ def verify_password(encoded, supplied):
 def authenticate(username, password, request):
     with connect() as db:
         source = request.headers.get("x-uzsv-peer", "local")
-        # Хеш логина определяет корзину для учёта попыток входа.
-        # Число корзин ограничивает объём таблицы login_limits.
+        # Хеш логина определяет корзину для учета попыток входа.
+        # Число корзин ограничивает объем таблицы login_limits.
         bucket = sha256(username.encode()).digest()[0] % 32
         key = f"login-{bucket:02d}"
         limit = one(db, """
@@ -57,7 +57,7 @@ def authenticate(username, password, request):
             audit(db, username, "login", source, "denied", zone(request))
             return 401, None
 
-        # После входа очищаются просроченные сеансы и создаётся новый токен.
+        # После входа очищаются просроченные сеансы и создается новый токен.
         db.execute("DELETE FROM login_limits WHERE username=%s", (key,))
         db.execute("DELETE FROM sessions WHERE expires_at <= now()")
         token = secrets.token_urlsafe(32)
@@ -74,7 +74,7 @@ def bearer(request):
         raise HTTPException(401, "Войдите в систему")
     return token
 
-# Для редактирования нужны действующий сеанс, активная запись и разрешённая роль.
+# Для редактирования нужны действующий сеанс, активная запись и разрешенная роль.
 def identity(db, request, allowed=None):
     account = one(db, """
         SELECT u.id,u.username,u.role,u.display_name
@@ -83,7 +83,7 @@ def identity(db, request, allowed=None):
         FOR SHARE OF u
     """, (digest(bearer(request)),))
     if not account:
-        raise HTTPException(401, "Сеанс истёк")
+        raise HTTPException(401, "Сеанс истек")
     if allowed and account["role"] not in allowed:
         raise HTTPException(403, "Недостаточно прав")
     if zone(request) == "issue" and account["role"] != "staff":

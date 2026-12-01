@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
     QDialog, QLabel, QMainWindow, QMessageBox,
     QPushButton, QVBoxLayout, QMenuBar, QStatusBar
 )
-
 from uzsv.login import LoginDialog
 from uzsv.help import HelpDialog
 from uzsv.client import ClientError, HttpClient
+from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
@@ -72,19 +72,20 @@ class Shell(QMainWindow):
     # Отображение панели управления аутентифицированного пользователя.
     def open_panel(self):
         window = QDialog(self)
-        window.setWindowTitle('Панель управления')
-        window.resize(640, 320)
-        window.setMinimumSize(520, 280)
+        role = self.account['role']
+        # Размер рабочей панели определяется доступными функциями пользователя.
+        if role == 'staff':
+            window.setWindowTitle('Панель пользователя')
+            window.resize(520, 230)
+            window.setMinimumSize(480, 220)
+        else:
+            window.setWindowTitle('Панель администратора')
+            window.resize(640, 380)
+            window.setMinimumSize(520, 340)
         layout = QVBoxLayout(window)
         layout.setContentsMargins(20, 20, 20, 12)
         layout.setSpacing(12)
-        role = self.account['role']
-        role_names = {
-            'sec': 'Администратор ИБ',
-            'net': 'Сетевой администратор',
-            'staff': 'Сотрудник'
-        }
-        role_name = role_names.get(role, role)
+        role_name = ROLE_NAMES.get(role, 'Неизвестная роль')
         # Формирование меню рабочей панели.
         menu = QMenuBar(window)
         layout.setMenuBar(menu)
@@ -106,14 +107,24 @@ class Shell(QMainWindow):
             lambda: HelpDialog(window).exec()
         )
         # Основная область рабочей панели.
-        title = QLabel('Управление защищённым сетевым взаимодействием')
+        title = QLabel(
+            'Управление защищённым сетевым взаимодействием'
+        )
         title.setWordWrap(True)
         title.setStyleSheet('font-size: 16px; font-weight: bold;')
         layout.addWidget(title)
         layout.addWidget(
             QLabel(f'Текущая роль: {role_name}')
         )
-        # Будут размещены функциональные элементы ролевой панели.
+        # Личный кабинет доступен всем аутентифицированным пользователям.
+        self.add_panel_button(
+            layout,
+            'Личный кабинет',
+            lambda: Cabinet(window, self.account).exec()
+        )
+        # Реестры сетевой инфраструктуры доступны администраторам.
+        if role in ('sec', 'net'):
+            self.add_inventory_actions(window, layout)
         layout.addStretch()
         # Кнопка завершения пользовательского сеанса.
         leave = QPushButton('Завершить сеанс')
@@ -136,6 +147,59 @@ class Shell(QMainWindow):
         finally:
             self.connection_state = None
             self.auth_state = None
+
+    # Кнопки панели используют единый способ подключения обработчиков Qt.
+    def add_panel_button(self, layout, text, action):
+        button = QPushButton(text)
+        button.setMinimumHeight(36)
+        button.clicked.connect(action)
+        layout.addWidget(button)
+
+    # Для каждой кнопки фиксируется собственный набор параметров реестра.
+    def add_inventory_actions(self, parent, layout):
+        for title, path, columns in (
+            (
+                'Площадки',
+                'sites',
+                (
+                    ('code', 'Код'),
+                    ('name', 'Наименование')
+                )
+            ),
+            (
+                'Шлюзы',
+                'gateways',
+                (
+                    ('code', 'Узел'),
+                    ('transport', 'WAN'),
+                    ('management', 'Управление')
+                )
+            ),
+            (
+                'Сегменты',
+                'segments',
+                (
+                    ('site', 'Площадка'),
+                    ('label', 'Сегмент'),
+                    ('network', 'Сеть')
+                )
+            ),
+        ):
+            def show(
+                _checked=False,
+                title=title,
+                path=path,
+                columns=columns
+            ):
+                Grid(
+                    parent,
+                    title,
+                    self.client,
+                    f'/v1/{path}',
+                    columns
+                ).show_grid()
+            self.add_panel_button(layout, title, show)
+
     # Завершение серверного сеанса и очистка состояния клиента.
     def end_session(self, parent=None):
         try:

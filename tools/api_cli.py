@@ -41,7 +41,7 @@ def main():
                 "password": getpass.getpass("Пароль Вашего пользователя: "),
             })
             if login.status_code != 200:
-                print("Вход отклонён, HTTP", login.status_code)
+                print("Вход отклонен, HTTP", login.status_code)
                 return 1
             token = login.json()["token"]
             http.headers["Authorization"] = "Bearer " + token

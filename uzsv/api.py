@@ -56,7 +56,7 @@ def ready():
 def login(body: LoginBody, request: Request):
     status, result = authenticate(body.username, body.password, request)
     if status != 200:
-        raise HTTPException(status, 'Вход отклонён')
+        raise HTTPException(status, 'Вход отклонен')
     return result
 
 # Личный кабинет получает профиль из действующего серверного сеанса.

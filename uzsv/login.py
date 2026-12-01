@@ -1,5 +1,5 @@
 # Модуль графической формы входа в АС УЗСВ.
-# Обеспечивает ввод учётных данных пользователя и передачу введённых значений для последующей аутентификации.
+# Обеспечивает ввод учетных данных пользователя и передачу введенных значений для последующей аутентификации.
 
 from PySide6.QtWidgets import (
     QDialog, QFormLayout, QHBoxLayout, QLabel,
@@ -23,12 +23,12 @@ class LoginDialog(QDialog):
         title.setStyleSheet('font-size: 24px; font-weight: bold;')
         layout.addWidget(title)
         description = QLabel(
-            'Автоматизированная система управления защищённым сетевым взаимодействием'
+            'Автоматизированная система управления защищенным сетевым взаимодействием'
         )
         description.setWordWrap(True)
         description.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(description)
-        # Создание полей ввода учётных данных.
+        # Создание полей ввода учетных данных.
         self.username = QLineEdit()
         self.username.setMaxLength(40)
         self.username.setMinimumHeight(32)
@@ -70,7 +70,7 @@ class LoginDialog(QDialog):
     def set_connection_state(self, message):
         self.connection_state.setText(message)
 
-    # Проверка учётных данных выполняется до закрытия формы.
+    # Проверка учетных данных выполняется до закрытия формы.
     def check_input(self):
         username = self.username.text().strip()
         password = self.password.text()
