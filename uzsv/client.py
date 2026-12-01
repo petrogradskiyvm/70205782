@@ -6,14 +6,12 @@ import httpx
 
 class ClientError(Exception):
     pass
-
 # Хранение клиентом настроек доверия и токена активного сеанса
 class HttpClient:
     def __init__(self,url,verify=True):
         self.url = url.rstrip('/')
         self.verify = verify
         self.token = None
-
     def call(self,method,path,data=None):
         headers = {'Authorization': f'Bearer {self.token}'} if self.token else {}
         try:
@@ -25,11 +23,11 @@ class HttpClient:
         # Коды API превращаются в читабельные для пользователя сообщения
         except httpx.HTTPStatusError as exc:
             messages = {
-                401: 'Проверьте введеные данные и попробуйте авторизоваться снова.',
+                401: 'Проверьте введённые данные и повторите вход.',
                 403: 'Для этого действия необходимы другие права.',
                 404: 'Запись не найдена.',
                 409: 'Запрашиваемое изменение конфликтует с активным состоянием.',
-                422: 'Проверьте значение полей.',
+                422: 'Проверьте корректность введённых данных.',
                 429: 'Превышен лимит попыток входа в систему.'
             }
             status = exc.response.status_code
