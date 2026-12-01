@@ -23,7 +23,7 @@ class LoginDialog(QDialog):
         title.setStyleSheet('font-size: 24px; font-weight: bold;')
         layout.addWidget(title)
         description = QLabel(
-            'Управление защищённым сетевым взаимодействием'
+            'Автоматизированная система управления защищённым сетевым взаимодействием'
         )
         description.setWordWrap(True)
         description.setAlignment(Qt.AlignmentFlag.AlignCenter)
