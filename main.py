@@ -2,15 +2,24 @@
 # Отвечает за инициализацию графической среды PySide6, создание главного окна и запуск приложения.
 
 import sys
+
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from uzsv.desktop import Shell
 
-# Точка входа сохраняет оболочку и цикл Qt отдельно от кода окон
 def main():
     app = QApplication(sys.argv)
+    # Приложение не завершается при переходе между диалоговыми окнами.
+    app.setQuitOnLastWindowClosed(False)
     window = Shell()
-    window.show()
+    # Запуск пользовательского сеанса после инициализации PySide6.
+    def start():
+        try:
+            window.run()
+        finally:
+            app.quit()
+    QTimer.singleShot(0, start)
     return app.exec()
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     raise SystemExit(main())

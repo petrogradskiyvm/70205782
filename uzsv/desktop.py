@@ -5,9 +5,10 @@
 from pathlib import Path
 import ssl
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QDialog, QLabel, QMainWindow, QMessageBox,
-    QPushButton, QVBoxLayout, QWidget
+    QPushButton, QVBoxLayout, QMenuBar, QStatusBar
 )
 
 from uzsv.login import LoginDialog
@@ -15,101 +16,169 @@ from uzsv.help import HelpDialog
 from uzsv.client import ClientError, HttpClient
 
 class Shell(QMainWindow):
-    # Размещение в главном окне элементов навигации и строки состояния.
+    # Инициализация клиента и состояния приложения.
     def __init__(self):
         super().__init__()
         self.setWindowTitle('АС УЗСВ')
-        # Установка начального и минимального размеров главного окна.
-        self.resize(460, 220)
-        self.setMinimumSize(460, 220)
-        central = QWidget()
-        layout = QVBoxLayout(central)
-        # Настройка внутренних отступов и расстояния между элементами.
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(12)
-        layout.addWidget(QLabel('Управление защищенным сетевым взаимодействием'))
-        self.state = QLabel('Стенд не подключен')
-        self.state.setWordWrap(True)
-        layout.addWidget(self.state)
         # На стенде HTTPS проверяется по открытому сертификату APP.
         ca = Path.home() / "Desktop" / "UZSV-LAB" / "api.crt"
         trust = ssl.create_default_context(cafile=str(ca)) if ca.is_file() else True
         self.client = HttpClient("https://10.64.30.10", trust)
+        # Независимые состояния подключения и аутентификации.
         self.account = None
-        # Создание кнопки проверки работоспособности серверного API.
-        probe = QPushButton('Проверить работоспособность API')
-        probe.setMinimumHeight(36)
-        probe.clicked.connect(self.check_api)
-        layout.addWidget(probe)
-        # Создание кнопки открытия формы аутентификации.
-        enter = QPushButton('Вход')
-        enter.setMinimumHeight(36)
-        enter.clicked.connect(self.open_login)
-        layout.addWidget(enter)
-        layout.addStretch()
-        self.setCentralWidget(central)
-        # Открытие информационной справки из главного окна приложения.
-        self.menuBar().addAction(
-            'Информационная справка',
-            lambda: HelpDialog(self).exec()
-        )
+        self.connection_state = None
+        self.auth_state = None
+        self.connection_message = 'Состояние сервера не проверено'
+    # Основной цикл работы приложения.
+    def run(self):
+        while True:
+            # Отмена входа завершает работу приложения.
+            if not self.open_login():
+                return
+            try:
+                self.open_panel()
+            finally:
+                # Закрытие панели завершает текущий сеанс.
+                self.end_session()
+    # Открытие формы входа с автоматической диагностикой сервера.
+    def open_login(self):
+        login = LoginDialog(self, self.authenticate_user)
+        self.connection_state = login.connection_state
+        # Диагностика запускается после открытия формы входа.
+        QTimer.singleShot(0, self.check_api)
+        try:
+            return login.exec() == QDialog.DialogCode.Accepted
+        finally:
+            login.password.clear()
+            self.connection_state = None
+    # Проверка учётных данных и получение профиля пользователя.
+    def authenticate_user(self, username, password, parent):
+        payload = {
+            'username': username,
+            'password': password
+        }
+        try:
+            reply = self.client.call('POST', '/v1/login', payload)
+            # Полученный токен используется для запросов текущего сеанса.
+            self.client.token = reply['token']
+            self.account = self.client.call('GET', '/v1/me')
+            self.update_connection_state('Сервер доступен')
+        except Exception:
+            # При невозможности получить профиль выданный сеанс закрывается.
+            self.end_session(parent)
+            raise
+        finally:
+            payload.clear()
     # Отображение панели управления аутентифицированного пользователя.
     def open_panel(self):
         window = QDialog(self)
         window.setWindowTitle('Панель управления')
+        window.resize(640, 320)
+        window.setMinimumSize(520, 280)
         layout = QVBoxLayout(window)
-        layout.addWidget(QLabel(f'Текущая роль: {self.account["role"]}'))
-        window.exec()
-    # Обработка введенных учетных данных и аутентификация через серверный API.
-    # Обработка введённых учётных данных и аутентификация через серверный API.
-    def open_login(self):
-        login = LoginDialog(self)
-        # Повторное отображение формы до успешного входа или отмены аутентификации пользователем.
-        while True:
-            if login.exec() != QDialog.DialogCode.Accepted:
-                login.password.clear()
-                return
-            payload = {
-                "username": login.username.text().strip(),
-                "password": login.password.text()
-            }
-            try:
-                reply = self.client.call("POST", "/v1/login", payload)
-                # После входа токен используется для получения профиля.
-                self.client.token = reply["token"]
-                self.account = self.client.call("GET", "/v1/me")
-                self.state.setText(
-                    f'Вы вошли как {self.account["display_name"]}'
-                )
-                self.open_panel()
-                return
-            except ClientError as exc:
-                # Отображение ошибки аутентификации.
-                QMessageBox.warning(
-                    login,
-                    "Ошибка входа",
-                    str(exc)
-                )
-            finally:
-                # Очистка пароля без удаления введённого логина.
-                login.password.clear()
-                payload.clear()
-                # Завершение серверного сеанса при наличии токена.
-                if self.client.token:
-                    try:
-                        self.client.call("POST", "/v1/logout")
-                    except ClientError as exc:
-                        self.state.setText(str(exc))
-                    self.client.token = None
-                self.account = None
-            # Установка курсора в поле пароля для повторного ввода.
-            login.password.setFocus()
-    # Пробный запрос для проверки доступности серверного API.
+        layout.setContentsMargins(20, 20, 20, 12)
+        layout.setSpacing(12)
+        role = self.account['role']
+        role_names = {
+            'sec': 'Администратор ИБ',
+            'net': 'Сетевой администратор',
+            'staff': 'Сотрудник'
+        }
+        role_name = role_names.get(role, role)
+        # Формирование меню рабочей панели.
+        menu = QMenuBar(window)
+        layout.setMenuBar(menu)
+        session_menu = menu.addMenu('Сеанс')
+        session_menu.addAction(
+            'Завершить сеанс',
+            window.accept
+        )
+        # Ручная диагностика предназначена для административных ролей.
+        if role in ('sec', 'net'):
+            diagnostics = menu.addMenu('Диагностика')
+            diagnostics.addAction(
+                'Проверить работоспособность API',
+                self.check_api
+            )
+        help_menu = menu.addMenu('Справка')
+        help_menu.addAction(
+            'О программе',
+            lambda: HelpDialog(window).exec()
+        )
+        # Основная область рабочей панели.
+        title = QLabel('Управление защищённым сетевым взаимодействием')
+        title.setWordWrap(True)
+        title.setStyleSheet('font-size: 16px; font-weight: bold;')
+        layout.addWidget(title)
+        layout.addWidget(
+            QLabel(f'Текущая роль: {role_name}')
+        )
+        # Будут размещены функциональные элементы ролевой панели.
+        layout.addStretch()
+        # Кнопка завершения пользовательского сеанса.
+        leave = QPushButton('Завершить сеанс')
+        leave.setMinimumHeight(36)
+        leave.clicked.connect(window.accept)
+        layout.addWidget(leave)
+        # Независимое отображение состояния сервера и текущего пользователя.
+        status_bar = QStatusBar(window)
+        status_bar.setSizeGripEnabled(False)
+        self.connection_state = QLabel(self.connection_message)
+        self.auth_state = QLabel(
+            f'{self.account["display_name"]} · '
+            f'{self.account["username"]}'
+        )
+        status_bar.addWidget(self.connection_state, 1)
+        status_bar.addPermanentWidget(self.auth_state)
+        layout.addWidget(status_bar)
+        try:
+            window.exec()
+        finally:
+            self.connection_state = None
+            self.auth_state = None
+    # Завершение серверного сеанса и очистка состояния клиента.
+    def end_session(self, parent=None):
+        try:
+            if self.client.token:
+                self.client.call('POST', '/v1/logout')
+        except ClientError as exc:
+            QMessageBox.warning(
+                parent if parent is not None else self,
+                'Ошибка завершения сеанса',
+                'Сервер не подтвердил завершение сеанса.\n'
+                f'{exc}'
+            )
+        finally:
+            self.client.token = None
+            self.account = None
+    # Обновление индикатора состояния подключения к серверу.
+    def update_connection_state(self, message):
+        self.connection_message = message
+        if self.connection_state is not None:
+            self.connection_state.setText(message)
+    # Диагностика работоспособности API и готовности PostgreSQL.
     def check_api(self):
         try:
             reply = self.client.call('GET', '/health/live')
-            self.state.setText(
-                'API доступен' if reply['status'] == 'live' else 'Проверьте API'
+            if reply.get('status') != 'live':
+                self.update_connection_state(
+                    'Некорректный ответ API'
+                )
+                return
+        except ClientError:
+            self.update_connection_state('Сервер недоступен')
+            return
+        try:
+            reply = self.client.call('GET', '/health/ready')
+            if reply.get('status') == 'ready':
+                self.update_connection_state(
+                    'API и база данных доступны'
+                )
+            else:
+                self.update_connection_state(
+                    'База данных не готова'
+                )
+        except ClientError:
+            self.update_connection_state(
+                'API доступен, готовность БД не подтверждена'
             )
-        except ClientError as exc:
-            self.state.setText(str(exc))
