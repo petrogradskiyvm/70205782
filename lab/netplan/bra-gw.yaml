@@ -1,0 +1,23 @@
+# Шлюз филиала разделяет транспорт, сеть ресурсов и управление.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    wanlab:
+      match: {macaddress: "08:00:27:64:02:01"}
+      set-name: wanlab
+      addresses: [192.0.2.20/24]
+    brasvc:
+      match: {macaddress: "08:00:27:64:02:02"}
+      set-name: brasvc
+      addresses: [10.64.20.1/24]
+    mgmtlab:
+      match: {macaddress: "08:00:27:64:02:03"}
+      set-name: mgmtlab
+      addresses: [10.64.30.12/24]
+    setupnat:
+      match: {macaddress: "08:00:27:64:02:06"}
+      set-name: setupnat
+      dhcp4: true
+      dhcp4-overrides: {route-metric: 800}
+      optional: true
