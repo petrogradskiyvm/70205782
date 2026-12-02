@@ -34,6 +34,7 @@ class Grid(QDialog):
         header.setMinimumSectionSize(150)
         header.setDefaultSectionSize(200)
         header.setStretchLastSection(True)
+        self._columns_initialized = False
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
@@ -77,8 +78,13 @@ class Grid(QDialog):
                     item.get("id")
                 )
                 self.table.setItem(row, col, cell)
-        self.table.resizeColumnsToContents()
+        # Ширина столбцов определяется только при первой загрузке, а при нажатии на кнопку "обновить"
+        # колонки сохраняют размеры.
+        if not self._columns_initialized:
+            self.table.resizeColumnsToContents()
+            self._columns_initialized = True
         self.note.setText(f"Записей {len(data)}")
+
     # Возвращение идентификатора выбранной записи для последующего действия.
     def selected(self):
         item = self.table.currentItem()
