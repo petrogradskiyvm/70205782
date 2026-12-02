@@ -1,0 +1,24 @@
+# Два адреса hq-svc обслуживают разные учебные ресурсы.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    hqsvc:
+      match: {macaddress: "08:00:27:64:04:01"}
+      set-name: hqsvc
+      addresses: [10.64.10.10/24, 10.64.10.20/24]
+      # Маршрут к площадке филиала проходит через центральный шлюз.
+      routes:
+        - to: 10.64.0.0/16
+          via: 10.64.10.1
+    # Контрольный ресурс находится в выделенном сегменте.
+    hqctrl:
+      match: {macaddress: "08:00:27:64:04:02"}
+      set-name: hqctrl
+      addresses: [10.64.11.10/24]
+    setupnat:
+      match: {macaddress: "08:00:27:64:04:06"}
+      set-name: setupnat
+      dhcp4: true
+      dhcp4-overrides: {route-metric: 800}
+      optional: true
