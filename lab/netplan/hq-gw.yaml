@@ -1,0 +1,28 @@
+# Шлюз центра связывает WAN, сервисные и контрольные сегменты с сетью управления.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    wanlab:
+      match: {macaddress: "08:00:27:64:01:01"}
+      set-name: wanlab
+      addresses: [192.0.2.10/24]
+    hqsvc:
+      match: {macaddress: "08:00:27:64:01:02"}
+      set-name: hqsvc
+      addresses: [10.64.10.1/24]
+    hqctrl:
+      match: {macaddress: "08:00:27:64:01:03"}
+      set-name: hqctrl
+      addresses: [10.64.11.1/24]
+    mgmtlab:
+      match: {macaddress: "08:00:27:64:01:04"}
+      set-name: mgmtlab
+      addresses: [10.64.30.11/24]
+    # Установочный NAT имеет отдельную метрику маршрута.
+    setupnat:
+      match: {macaddress: "08:00:27:64:01:06"}
+      set-name: setupnat
+      dhcp4: true
+      dhcp4-overrides: {route-metric: 800}
+      optional: true
