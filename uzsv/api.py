@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from uzsv.auth import authenticate, identity, logout
 from uzsv.db import connect
 from uzsv.inventory import router as inventory_router
+from uzsv.monitor import router as monitor_router
 
 app = FastAPI(title='АС УЗСВ', version='0.1.0')
 
@@ -73,3 +74,6 @@ def leave(request: Request):
 
 # Подключение маршрутов серверного доступа к реестрам.
 app.include_router(inventory_router)
+
+# Регистрация маршрутов приема и выдачи телеметрии VPN.
+app.include_router(monitor_router)

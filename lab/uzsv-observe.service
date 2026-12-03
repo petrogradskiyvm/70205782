@@ -1,0 +1,6 @@
+# Наблюдатель отправляет результат одной проверки шлюза.
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/uzsv-observe/observe.env
+ExecStart=/usr/bin/python3 /opt/uzsv-observe/observe.py
+NoNewPrivileges=true

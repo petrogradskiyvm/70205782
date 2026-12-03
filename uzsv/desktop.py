@@ -184,6 +184,17 @@ class Shell(QMainWindow):
                     ('network', 'Сеть')
                 )
             ),
+            (
+                'VPN-подключения',
+                'monitor',
+                (
+                    ('gateway', 'Узел'),
+                    ('tunnel', 'Контур'),
+                    ('state', 'Состояние'),
+                    ('peers', 'Сеансы'),
+                    ('received_at', 'Последняя запись')
+                )
+            ),
         ):
             def show(
                 _checked=False,

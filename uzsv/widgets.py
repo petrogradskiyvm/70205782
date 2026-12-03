@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QVBoxLayout, QHeaderView
 )
 from uzsv.client import ClientError
+from datetime import datetime, timedelta, timezone
 
 # Адаптация ролей для отображения в интерфейсе.
 ROLE_NAMES = {
@@ -70,13 +71,35 @@ class Grid(QDialog):
         for row, item in enumerate(data):
             for col, (key, _) in enumerate(self.columns):
                 value = item.get(key, "")
-                cell = QTableWidgetItem(
-                    str(value if value is not None else "—")
-                )
-                cell.setData(
-                    Qt.ItemDataRole.UserRole,
-                    item.get("id")
-                )
+                # Преобразование технических идентификаторов в читаемые наименования.
+                if self.path == "/v1/monitor":
+                    if key == "gateway":
+                        value = {
+                            "hq": "Головная площадка (HQ-GW)",
+                            "bra": "Филиал А (BRA-GW)"
+                        }.get(value, value)
+
+                    elif key == "tunnel":
+                        value = {
+                            "s2s": "Межплощадочный (Site-to-Site)",
+                            "c2s": "Удалённый доступ (Client-to-Site)"
+                        }.get(value, value)
+                # Отображение времени получения телеметрии в часовом поясе по Москве.
+                if key == "received_at" and isinstance(value, str):
+                    try:
+                        timestamp = datetime.fromisoformat(value)
+                        if timestamp.tzinfo is not None:
+                            timestamp = timestamp.astimezone(
+                                timezone(timedelta(hours=3))
+                            )
+                            value = timestamp.strftime("%d-%m-%Y %H:%M:%S")
+                    except ValueError:
+                        pass
+                cell = QTableWidgetItem(str(value if value is not None else "—"))
+                # Выравнивание содержимого ячеек таблицы по центру.
+                cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                cell.setData(Qt.ItemDataRole.UserRole, item.get("id"))
+                self.table.setItem(row, col, cell)
                 self.table.setItem(row, col, cell)
         # Ширина столбцов определяется только при первой загрузке, а при нажатии на кнопку "обновить"
         # колонки сохраняют размеры.
