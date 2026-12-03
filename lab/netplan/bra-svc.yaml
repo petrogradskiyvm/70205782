@@ -1,0 +1,18 @@
+# Ресурс филиала направляет трафик к Центру через BRA-GW.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    brasvc:
+      match: {macaddress: "08:00:27:64:05:01"}
+      set-name: brasvc
+      addresses: [10.64.20.10/24]
+      routes:
+        - to: 10.64.0.0/16
+          via: 10.64.20.1
+    setupnat:
+      match: {macaddress: "08:00:27:64:05:06"}
+      set-name: setupnat
+      dhcp4: true
+      dhcp4-overrides: {route-metric: 800}
+      optional: true
