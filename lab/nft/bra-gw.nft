@@ -1,0 +1,23 @@
+# BRA-GW проверяет направления пересылки со стороны филиала.
+flush ruleset
+table inet uzsv {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        iifname "setupnat" udp sport 67 udp dport 68 accept
+        iifname "setupnat" tcp dport 22 accept
+        counter drop
+    }
+
+    # Правила проверяют пары интерфейсов, адреса и состояние соединения.
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state invalid drop
+        iifname "brasvc" oifname "tun-s2s-a" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
+        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp sport 443 ct state established counter accept
+        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp dport 443 ct state { new, established } counter accept
+        iifname "brasvc" oifname "tun-s2s-a" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
+        counter drop
+    }
+}

@@ -1,0 +1,24 @@
+# HQ-GW ограничивает вход и пересылку отдельными цепочками.
+flush ruleset
+table inet uzsv {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        iifname "setupnat" udp sport 67 udp dport 68 accept
+        iifname "setupnat" tcp dport 22 accept
+        iifname "wanlab" ip saddr 192.0.2.20 ip daddr 192.0.2.10 udp dport 1194 counter accept
+        counter drop
+    }
+
+    # Пересылка разрешает только предусмотренный межплощадочный обмен.
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        ct state invalid drop
+        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp dport 443 ct state { new, established } counter accept
+        iifname "tun-s2s-a" oifname "hqsvc" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
+        iifname "tun-s2s-a" oifname "hqsvc" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
+        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp sport 443 ct state established counter accept
+        counter drop
+    }
+}
