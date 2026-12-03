@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+# Скрипт реализует проверку сертификатов при установлении VPN-соединения. Он выполняет:
+# - проверку криптографической подписи CRL;
+# - проверку сертификата закреплённого шлюза и его статус отзыва;
+# - сравнение серийного номера предъявленного сертификата с серийным номером ожидаемого сертификата.
+# Таким образом, наличия подписанного доверенным УЦ сертификата, будет недостаточно для подключения, т.к.
+# требуется соответствие сертификату закреплённого шлюза.
+
+set -euo pipefail
+
+path=/etc/openvpn/uzsv-s2s
+
+# OpenSSL проверяет подпись CRL, затем verify контролирует период действия.
+openssl crl -in "$path/crl.pem" -noout -verify -CAfile "$path/ca.crt" >/dev/null 2>&1
+openssl verify -CAfile "$path/ca.crt" -CRLfile "$path/crl.pem" -crl_check \
+  "$path/peer.crt" >/dev/null
+
+# Для конечного сертификата сверяется серийный номер закреплённого узла.
+if [[ $# -gt 0 && $1 == 0 ]]; then
+    actual=$(printf '%s' "$tls_serial_hex_0" | tr -d ':' | tr 'a-f' 'A-F')
+    expected=$(openssl x509 -in "$path/peer.crt" -noout -serial | cut -d= -f2)
+    [[ "$actual" == "$expected" ]]
+fi

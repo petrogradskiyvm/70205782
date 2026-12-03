@@ -1,0 +1,15 @@
+# УЦ использует сеть управления, а NAT нужен для подготовки среды.
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    mgmtlab:
+      match: {macaddress: "08:00:27:64:06:01"}
+      set-name: mgmtlab
+      addresses: [10.64.30.20/24]
+    setupnat:
+      match: {macaddress: "08:00:27:64:06:06"}
+      set-name: setupnat
+      dhcp4: true
+      dhcp4-overrides: {route-metric: 800}
+      optional: true
