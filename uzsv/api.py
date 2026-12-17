@@ -7,11 +7,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-
 from uzsv.auth import authenticate, identity, logout
 from uzsv.db import connect
 from uzsv.inventory import router as inventory_router
 from uzsv.monitor import router as monitor_router
+from uzsv.accounts import router as accounts_router
 
 app = FastAPI(title='АС УЗСВ', version='0.1.0')
 
@@ -77,3 +77,6 @@ app.include_router(inventory_router)
 
 # Регистрация маршрутов приема и выдачи телеметрии VPN.
 app.include_router(monitor_router)
+
+# Подключение маршрутов управления учетными записями.
+app.include_router(accounts_router)
