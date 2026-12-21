@@ -14,6 +14,7 @@ from uzsv.client import ClientError, HttpClient, InvalidResponse
 from uzsv.config import MGMT_URL, api_trust
 from uzsv.demo import DemoClient
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
+from uzsv.admin_gui import groups_gui, users_gui
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
@@ -185,6 +186,16 @@ class Shell(QMainWindow):
         # Реестры сетевой инфраструктуры доступны администраторам.
         if role in ('sec', 'net'):
             self.add_inventory_actions(window, layout)
+            self.add_panel_button(
+                layout,
+                "Пользователи",
+                lambda: users_gui(window, self.client, role)
+            )
+            self.add_panel_button(
+                layout,
+                "Группы",
+                lambda: groups_gui(window, self.client, role)
+            )
         layout.addStretch()
         # Кнопка завершения пользовательского сеанса.
         leave = QPushButton('Завершить сеанс')

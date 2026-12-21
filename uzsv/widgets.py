@@ -1,24 +1,32 @@
-# Модуль универсальных компонентов графического интерфейса АС УЗСВ.
-# Обеспечивает отображение реестров сетевой инфраструктуры,сведений о текущем пользователе и
-# создание форм ввода данных.
+# Универсальные компоненты графического интерфейса.
+# Реестры, личный кабинет и диалоговые формы ввода данных.
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QDialogButtonBox, QFormLayout,
-    QLabel, QLineEdit, QHBoxLayout, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QHeaderView
+    QAbstractItemView,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QHBoxLayout,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QHeaderView,
 )
+from uzsv.presentation import display_header, display_value
 from uzsv.client import ClientError
-from datetime import datetime, timedelta, timezone
 
-# Адаптация ролей для отображения в интерфейсе.
+# Русскоязычные наименования пользовательских ролей.
 ROLE_NAMES = {
-    'sec': 'Администратор ИБ',
-    'net': 'Сетевой администратор',
-    'staff': 'Обычный пользователь'
+    "sec": "Администратор ИБ",
+    "net": "Сетевой администратор",
+    "staff": "Обычный пользователь",
 }
 
-# Одна таблица обслуживает несколько реестров через маршрут и схему полей.
+# Универсальная форма отображения реестров.
 class Grid(QDialog):
     def __init__(self, parent, title, client, path, columns):
         super().__init__(parent)
@@ -27,9 +35,9 @@ class Grid(QDialog):
         self.client, self.path, self.columns = client, path, columns
         self.table = QTableWidget(0, len(columns))
         self.table.setHorizontalHeaderLabels(
-            [label for _, label in columns]
+            [display_header(key, label) for key, label in columns]
         )
-        # Настройка ширины и возможности изменения размеров столбцов.
+        # Настройка размеров столбцов таблицы.
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setMinimumSectionSize(150)
@@ -51,15 +59,16 @@ class Grid(QDialog):
         layout.addWidget(self.table)
         layout.addWidget(self.note)
         layout.addLayout(self.buttons)
-    # Кнопка запуска действия с открытой таблицей и общим API-клиентом.
-    # Кнопка запускает действие с открытой таблицей и общим API-клиентом.
+
+    # Добавление кнопки для выполнения действия в реестре.
     def add_action(self, label, run):
         button = QPushButton(label)
         button.setMinimumHeight(36)
         button.clicked.connect(run)
         self.buttons.addWidget(button)
         return button
-    # Попытка обновления преобразует поля ответа API в строки таблицы.
+
+    # Получение и отображение актуальных данных через API.
     def refresh(self):
         self.table.setRowCount(0)
         try:
@@ -70,57 +79,40 @@ class Grid(QDialog):
         self.table.setRowCount(len(data))
         for row, item in enumerate(data):
             for col, (key, _) in enumerate(self.columns):
-                value = item.get(key, "")
-                # Преобразование технических идентификаторов в читаемые наименования.
-                if self.path == "/v1/monitor":
-                    if key == "gateway":
-                        value = {
-                            "hq": "Головная площадка (HQ-GW)",
-                            "bra": "Филиал А (BRA-GW)"
-                        }.get(value, value)
+                value = display_value(key, item)
+                if key == "role":
+                    value = ROLE_NAMES.get(
+                        value, "Неизвестная роль"
+                    )
+                cell = QTableWidgetItem(
+                    str(value if value is not None else "—")
+                )
+                cell.setTextAlignment(
+                    Qt.AlignmentFlag.AlignCenter
+                )
+                cell.setData(
+                    Qt.ItemDataRole.UserRole, item.get("id")
+                )
+                self.table.setItem(row, col, cell)
 
-                    elif key == "tunnel":
-                        value = {
-                            "s2s": "Межплощадочный (Site-to-Site)",
-                            "c2s": "Удалённый доступ (Client-to-Site)"
-                        }.get(value, value)
-                # Отображение времени получения телеметрии в часовом поясе по Москве.
-                if key == "received_at" and isinstance(value, str):
-                    try:
-                        timestamp = datetime.fromisoformat(value)
-                        if timestamp.tzinfo is not None:
-                            timestamp = timestamp.astimezone(
-                                timezone(timedelta(hours=3))
-                            )
-                            value = timestamp.strftime("%d-%m-%Y %H:%M:%S")
-                    except ValueError:
-                        pass
-                cell = QTableWidgetItem(str(value if value is not None else "—"))
-                # Выравнивание содержимого ячеек таблицы по центру.
-                cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                cell.setData(Qt.ItemDataRole.UserRole, item.get("id"))
-                self.table.setItem(row, col, cell)
-                self.table.setItem(row, col, cell)
-        # Ширина столбцов определяется только при первой загрузке, а при нажатии на кнопку "обновить"
-        # колонки сохраняют размеры.
+        # Сохранение установленных размеров столбцов
+        # при повторном обновлении реестра.
         if not self._columns_initialized:
             self.table.resizeColumnsToContents()
             self._columns_initialized = True
         self.note.setText(f"Записей {len(data)}")
 
-    # Возвращение идентификатора выбранной записи для последующего действия.
+    # Получение идентификатора выбранной записи.
     def selected(self):
         item = self.table.currentItem()
         if item is None:
             raise ClientError("Сначала выберите строку.")
         return item.data(Qt.ItemDataRole.UserRole)
-    # Получение актуальных данных перед открытием окна реестра.
     def show_grid(self):
         self.refresh()
         return self.exec()
 
-
-# Личный кабинет отображает сведения о текущем пользователе.
+# Форма личного кабинета пользователя.
 class Cabinet(QDialog):
     def __init__(self, parent, account):
         super().__init__(parent)
@@ -131,11 +123,9 @@ class Cabinet(QDialog):
         form.setContentsMargins(24, 24, 24, 24)
         form.setHorizontalSpacing(20)
         form.setVerticalSpacing(14)
-        # Получение русскоязычного наименования роли.
         role_name = ROLE_NAMES.get(
             account["role"], "Неизвестная роль"
         )
-        # Отображение персональных сведений текущего пользователя.
         full_name = QLabel(account["display_name"])
         full_name.setTextFormat(Qt.TextFormat.PlainText)
         full_name.setWordWrap(True)
@@ -149,7 +139,7 @@ class Cabinet(QDialog):
         close.clicked.connect(self.accept)
         form.addRow(close)
 
-# Поля формы создаются по переданной схеме, а результат нужен обработчику.
+# Универсальная диалоговая форма ввода данных.
 class InputDialog(QDialog):
     def __init__(self, parent, title, fields):
         super().__init__(parent)
@@ -159,11 +149,13 @@ class InputDialog(QDialog):
         for key, label in fields:
             field = QLineEdit()
             field.setMaxLength(240)
+            if key == "password":
+                field.setEchoMode(QLineEdit.EchoMode.Password)
             self.inputs[key] = field
             form.addRow(label, field)
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok |
-            QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.button(
             QDialogButtonBox.StandardButton.Ok
@@ -175,7 +167,7 @@ class InputDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
-    # Получение введенных пользователем значений после подтверждения формы.
+    # Получение данных после подтверждения формы.
     def values(self):
         if self.exec() != QDialog.DialogCode.Accepted:
             return None
@@ -183,3 +175,50 @@ class InputDialog(QDialog):
             key: field.text().strip()
             for key, field in self.inputs.items()
         }
+
+# Реестр с возможностью выполнения операций изменения данных.
+class EditGrid(Grid):
+    def command(
+        self, title, method, path,
+        fields=(), transform=None, choose=False
+    ):
+        try:
+            row_id = self.selected() if choose else None
+            data = (
+                InputDialog(self, title, fields).values()
+                if fields else {}
+            )
+            if data is None:
+                return
+            if transform:
+                data = transform(data)
+            self.client.call(
+                method,
+                path.format(id=row_id),
+                data
+            )
+            self.refresh()
+        except (ClientError, ValueError) as exc:
+            self.note.setText(str(exc))
+
+    # Привязка операции изменения данных к кнопке реестра.
+    def register(
+        self, label, method, path,
+        fields=(), transform=None, choose=False
+    ):
+        self.add_action(
+            label,
+            lambda: self.command(
+                label, method, path,
+                fields, transform, choose
+            )
+        )
+
+# Преобразование текстового значения в логический тип.
+def boolean_field(value):
+    values = {"да": True, "нет": False}
+    key = value.casefold()
+    if key not in values:
+        raise ValueError("Введите «да» или «нет».")
+
+    return values[key]
