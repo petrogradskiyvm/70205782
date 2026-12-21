@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
+from uzsv.pki import parse_csr
 
 router=APIRouter(prefix="/v1")
 
@@ -88,3 +89,27 @@ def requests(request:Request):
                    r.csr IS NOT NULL AS has_csr
             FROM access_requests r WHERE r.owner_id=%s OR %s IN ('sec','net') ORDER BY id DESC
         """,(user["id"],user["role"]))
+
+# Ограничение допустимого размера входящего запроса на сертификат.
+class CSRBody(BaseModel):
+    csr: str = Field(min_length=100,max_length=8192)
+
+# CSR принимается только от владельца заявки до её согласования.
+@router.put("/requests/{rid}/csr")
+def submit_csr(rid:int, body:CSRBody, request:Request):
+    with connect() as db:
+        # Проверка роли пользователя и принадлежности заявки.
+        user=identity(db,request,{"staff"})
+        row=owned(db,user["id"],rid)
+        # Запрет изменения CSR после согласования заявки.
+        if row["status"]!="draft":
+            raise HTTPException(409,"CSR меняется до согласования")
+        # Проверка формата и криптографических характеристик CSR.
+        try:
+            parse_csr(body.csr)
+        except (ValueError,TypeError) as exc:
+            raise HTTPException(422,"Некорректный CSR") from exc
+        # Сохранение проверенного CSR и регистрация события аудита.
+        db.execute("UPDATE access_requests SET csr=%s WHERE id=%s",(body.csr,rid))
+        audit(db,user["username"],"request.csr",rid)
+        return {"saved":True}
