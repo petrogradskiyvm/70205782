@@ -12,6 +12,7 @@ from uzsv.db import connect
 from uzsv.inventory import router as inventory_router
 from uzsv.monitor import router as monitor_router
 from uzsv.accounts import router as accounts_router
+from uzsv.access import router as access_router
 
 app = FastAPI(title='АС УЗСВ', version='0.1.0')
 
@@ -80,3 +81,6 @@ app.include_router(monitor_router)
 
 # Подключение маршрутов управления учетными записями.
 app.include_router(accounts_router)
+
+# Подключение маршрутов API для регистрации устройств и управления заявками на VPN-доступ.
+app.include_router(access_router)
