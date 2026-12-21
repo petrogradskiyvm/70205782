@@ -12,7 +12,7 @@ from pydantic import (
     field_validator,
 )
 from uzsv.auth import hasher, identity, zone
-from uzsv.db import connect, one, rows
+from uzsv.db import audit, connect, one, rows
 
 router = APIRouter(prefix="/v1")
 
@@ -225,3 +225,105 @@ def edit_user(uid: int, body: AccountChange, request: Request):
                 },
             )
         return row
+
+# Модели данных для создания и переименования групп доступа.
+class GroupBody(BaseModel):
+    code: str = Field(pattern=r"^[a-z][a-z0-9_-]{2,29}$")
+    name: str = Field(min_length=2, max_length=100)
+class GroupRename(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+
+# Получение реестра групп с количеством участников.
+@router.get("/groups")
+def list_groups(request: Request):
+    with connect() as db:
+        identity(db, request, ADMINS)
+        return rows(db, """
+            SELECT g.id, g.code, g.name,
+                   count(m.user_id) AS members
+            FROM groups g
+            LEFT JOIN group_members m ON m.group_id = g.id
+            GROUP BY g.id
+            ORDER BY g.id
+        """)
+
+# Создание группы с уникальным постоянным кодом.
+@router.post("/groups", status_code=201)
+def create_group(body: GroupBody, request: Request):
+    with connect() as db:
+        user = identity(db, request, {"sec"})
+        try:
+            row = one(db, """
+                INSERT INTO groups (code, name)
+                VALUES (%s, %s)
+                RETURNING id
+            """, (body.code, body.name.strip()))
+        except UniqueViolation as exc:
+            raise HTTPException(
+                409, "Код группы занят"
+            ) from exc
+        audit(
+            db, user["username"],
+            "group.create", row["id"]
+        )
+        return row
+
+# Изменение названия группы без изменения ее кода.
+@router.put("/groups/{gid}")
+def rename_group(gid: int, body: GroupRename, request: Request):
+    with connect() as db:
+        user = identity(db, request, {"sec"})
+        row = one(db, """
+            UPDATE groups
+            SET name = %s
+            WHERE id = %s
+            RETURNING id
+        """, (body.name.strip(), gid))
+        if not row:
+            raise HTTPException(404, "Группа не найдена")
+        audit(db, user["username"], "group.rename", gid)
+        return row
+
+# Модель изменения членства пользователя в группе.
+class Membership(BaseModel):
+    user_id: int = Field(gt=0)
+    enabled: bool
+
+# Добавление и исключение сотрудников из групп доступа.
+@router.put("/groups/{gid}/members")
+def membership(gid: int, body: Membership, request: Request):
+    with connect() as db:
+        user = identity(db, request, {"sec"})
+        group = one(db, """
+            SELECT code
+            FROM groups
+            WHERE id = %s
+            FOR SHARE
+        """, (gid,))
+        staff = one(db, """
+            SELECT id
+            FROM users
+            WHERE id = %s AND role = 'staff'
+            FOR NO KEY UPDATE
+        """, (body.user_id,))
+        if not group or not staff:
+            raise HTTPException(
+                404, "Группа или сотрудник не найдены"
+            )
+        if body.enabled:
+            db.execute("""
+                INSERT INTO group_members
+                VALUES (%s, %s)
+                ON CONFLICT DO NOTHING
+            """, (gid, body.user_id))
+        else:
+            db.execute("""
+                DELETE FROM group_members
+                WHERE group_id = %s AND user_id = %s
+            """, (gid, body.user_id))
+        audit(
+            db, user["username"],
+            "group.membership",
+            f"{gid}/{body.user_id}"
+        )
+        return {"enabled": body.enabled}
