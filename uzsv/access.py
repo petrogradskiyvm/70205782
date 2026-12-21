@@ -5,6 +5,7 @@ from psycopg.errors import UniqueViolation
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
 from uzsv.pki import parse_csr
+from uzsv.jobs import enqueue
 
 router=APIRouter(prefix="/v1")
 
@@ -113,3 +114,61 @@ def submit_csr(rid:int, body:CSRBody, request:Request):
         db.execute("UPDATE access_requests SET csr=%s WHERE id=%s",(body.csr,rid))
         audit(db,user["username"],"request.csr",rid)
         return {"saved":True}
+
+# Реквизиты подтверждения доступа владельцем ресурса.
+class ApprovalBody(BaseModel):
+    owner_ref: str = Field(min_length=5,max_length=120)
+
+# Проверка существования заявки, её состояния и срока действия.
+# Блокировка строки предотвращает конкурентное изменение заявки в процессе выполнения административной операции.
+def require_status(db,rid,status):
+    row=one(db,"SELECT *,expires_at>now() AS within_term FROM access_requests WHERE id=%s FOR UPDATE",
+            (rid,))
+    if not row:
+        raise HTTPException(404,"Заявка отсутствует")
+    if row["status"]!=status or not row["within_term"]:
+        raise HTTPException(409,"Недопустимое состояние либо срок")
+    return row
+
+# Согласование заявки администратором информационной безопасности.
+@router.post("/requests/{rid}/approve")
+def approve_request(rid:int,body:ApprovalBody,request:Request):
+    with connect() as db:
+        # Проверка административных полномочий.
+        actor=identity(db,request,{"sec"})
+        row=require_status(db,rid,"draft")
+        # Для согласования необходимы CSR и действующее членство сотрудника в группе доступа.
+        if not row["csr"] or not teacher_member(db,row["owner_id"]):
+            raise HTTPException(409,"Нужны CSR и действующее членство")
+        # Фиксация согласующего администратора, основания доступа и переход заявки в согласованное состояние.
+        db.execute("""
+            UPDATE access_requests SET approved_by=%s,owner_ref=%s,status='approved'
+            WHERE id=%s
+        """,(actor["id"],body.owner_ref.strip(),rid))
+        audit(db,actor["username"],"request.approve",rid)
+        return {"status":"approved"}
+
+
+# Передача согласованной заявки в очередь удостоверяющего центра.
+# Операция доступна только сетевому администратору.
+@router.post("/requests/{rid}/issue",status_code=202)
+def issue(rid:int,request:Request):
+    with connect() as db:
+        actor=identity(db,request,{"net"})
+        # Повторный запрос возвращает сведения о существующем задании.
+        known=one(db,"SELECT id,state FROM jobs WHERE request_id=%s AND kind='issue'",(rid,))
+        if known:
+            return known
+        row=require_status(db,rid,"approved")
+        # Разделение полномочий согласующего и исполняющего субъектов.
+        # Дополнительная проверка действующего членства сотрудника.
+        if row["approved_by"]==actor["id"] or not teacher_member(db,row["owner_id"]):
+            raise HTTPException(409,"Согласование и исполнение требуют разных субъектов")
+        # Подготовка параметров задания на выпуск сертификата.
+        body={"csr":row["csr"],"cn":f"staff-{rid}","expires_at":row["expires_at"].isoformat()}
+        # Постановка задания в очередь удостоверяющего центра.
+        job=enqueue(db,"ca","issue",body,rid)
+        # Изменение состояния заявки и регистрация события аудита.
+        db.execute("UPDATE access_requests SET status='issuing' WHERE id=%s",(rid,))
+        audit(db,actor["username"],"request.issue",rid)
+        return {"id":job,"state":"queued"}
