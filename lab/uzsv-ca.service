@@ -1,0 +1,29 @@
+# Служба исполнения заданий удостоверяющего центра.
+[Unit]
+Description=Issue certificates for AS UZSV
+
+[Service]
+
+# Выполнение одной операции за каждый запуск службы.
+Type=oneshot
+
+# Запуск от отдельной системной учетной записи.
+User=uzsv-ca
+
+# Рабочий каталог исполнителя.
+WorkingDirectory=/opt/uzsv-ca
+
+# Ограничение прав доступа к создаваемым файлам.
+UMask=0077
+
+# Запуск исполнителя в изолированном окружении Python.
+ExecStart=/opt/uzsv-ca/.venv/bin/python -m lab.ca_worker
+
+# Запрет получения дополнительных привилегий.
+NoNewPrivileges=true
+
+# Запрет записи в защищенные области файловой системы.
+ProtectSystem=strict
+
+# Разрешенный каталог записи результатов операций УЦ.
+ReadWritePaths=/var/lib/uzsv-ca
