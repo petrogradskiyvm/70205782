@@ -53,7 +53,11 @@ def authenticate(username, password, request):
             audit(db, username, "login", source, "limited", zone(request))
             return 429, None
         ok = verify_password(account["password_hash"] if account else _dummy, password)
-        if not ok or not account or not account["active"]:
+        # Проверка учётных данных, активности учётной записи и разрешения на вход из соответствующей сетевой зоны.
+        # Из сети выдачи допускается вход только сотрудникам.
+        if not ok or not account or not account["active"] or (
+                zone(request) == "issue" and account["role"] != "staff"
+        ):
             audit(db, username, "login", source, "denied", zone(request))
             return 401, None
 

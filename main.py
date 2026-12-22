@@ -1,6 +1,5 @@
-# Точка входа в десктопное программное обеспечение АС УЗСВ.
-# Отвечает за инициализацию графической среды PySide6, создание главного окна и запуск приложения.
-
+# Точка входа АС УЗСВ.
+# Обеспечивает выбор режима работы и запуск графического интерфейса.
 import argparse
 import sys
 
@@ -9,20 +8,30 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from uzsv.desktop import Shell
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="АС УЗСВ"
-    )
-    # Аргумент запуска автономного демонстрационного режима.
-    parser.add_argument(
+    # Обработка аргументов командной строки.
+    parser = argparse.ArgumentParser(description="АС УЗСВ")
+    # Одновременный выбор нескольких режимов запрещён.
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--demo",
         action="store_true",
         help="Автономный учебный режим"
     )
+    mode.add_argument(
+        "--issue",
+        action="store_true",
+        help="Учебная зона выдачи"
+    )
     options = parser.parse_args()
+    # Инициализация графического приложения.
     app = QApplication([sys.argv[0]])
     app.setQuitOnLastWindowClosed(False)
+    # Создание рабочей оболочки в выбранном режиме.
     try:
-        window = Shell(demo=options.demo)
+        window = Shell(
+            demo=options.demo,
+            issue=options.issue
+        )
     except (OSError, ValueError):
         QMessageBox.critical(
             None,
@@ -31,7 +40,8 @@ def main():
         )
         return 2
 
-    # Оконный цикл остается активным между входом и выходом.
+    # Управление жизненным циклом графического приложения.
+    # После завершения работы закрывается клиент API.
     def start():
         try:
             window.run()

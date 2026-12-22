@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 from uzsv.login import LoginDialog
 from uzsv.help import HelpDialog
 from uzsv.client import ClientError, HttpClient, InvalidResponse
-from uzsv.config import MGMT_URL, api_trust
+from uzsv.config import ISSUE_URL, MGMT_URL, api_trust
 from uzsv.demo import DemoClient
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 from uzsv.admin_gui import groups_gui, users_gui
@@ -19,21 +19,30 @@ from uzsv.access_gui import devices_gui, requests_gui
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
-    def __init__(self, demo=False):
+    def __init__(self, demo=False, issue=False):
         super().__init__()
+        # Запрет одновременного выбора несовместимых режимов.
+        if demo and issue:
+            raise ValueError("Выберите только один режим")
         self.demo = demo
+        # Формирование наименования текущего режима работы.
         self.mode = (
             "Демонстрационный режим"
             if demo
-            else "Стенд - управление"
+            else "Стенд · выдача"
+            if issue
+            else "Стенд · управление"
         )
         self.setWindowTitle(f"АС УЗСВ — {self.mode}")
-        # Выбор клиента в зависимости от режима запуска.
-        self.client = (
-            DemoClient()
-            if demo
-            else HttpClient(MGMT_URL, api_trust())
-        )
+        # Выбор демонстрационного или сетевого клиента.
+        if demo:
+            self.client = DemoClient()
+        else:
+            # Выбор адреса API в зависимости от сетевой зоны.
+            self.client = HttpClient(
+                ISSUE_URL if issue else MGMT_URL,
+                api_trust()
+            )
         # Независимые состояния подключения и аутентификации.
         self.account = None
         self.connection_state = None
