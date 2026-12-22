@@ -37,12 +37,13 @@ class Grid(QDialog):
         self.table.setHorizontalHeaderLabels(
             [display_header(key, label) for key, label in columns]
         )
-        # Настройка размеров столбцов таблицы.
+        # Настройка ручного изменения ширины и порядка столбцов.
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setMinimumSectionSize(150)
-        header.setDefaultSectionSize(200)
-        header.setStretchLastSection(True)
+        header.setSectionsMovable(True)
+        header.setMinimumSectionSize(45)
+        header.setDefaultSectionSize(150)
+        header.setStretchLastSection(False)
         self._columns_initialized = False
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
@@ -95,10 +96,19 @@ class Grid(QDialog):
                 )
                 self.table.setItem(row, col, cell)
 
-        # Сохранение установленных размеров столбцов
-        # при повторном обновлении реестра.
+        # Сохранение установленных размеров столбцов при повторном обновлении реестра.
+        # Определение начальной ширины столбцов по содержимому.
+        # При повторном обновлении сохраняются настройки пользователя.
         if not self._columns_initialized:
             self.table.resizeColumnsToContents()
+            for col, (key, _) in enumerate(self.columns):
+                if key == "id":
+                    # Компактное отображение числового идентификатора.
+                    self.table.setColumnWidth(col, 55)
+                else:
+                    # Минимальная начальная ширина для остальных столбцов.
+                    width = max(110, self.table.columnWidth(col))
+                    self.table.setColumnWidth(col, width)
             self._columns_initialized = True
         self.note.setText(f"Записей {len(data)}")
 

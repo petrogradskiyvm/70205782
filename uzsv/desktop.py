@@ -15,6 +15,7 @@ from uzsv.config import MGMT_URL, api_trust
 from uzsv.demo import DemoClient
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 from uzsv.admin_gui import groups_gui, users_gui
+from uzsv.access_gui import devices_gui, requests_gui
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
@@ -182,6 +183,18 @@ class Shell(QMainWindow):
             layout,
             'Личный кабинет',
             lambda: Cabinet(window, self.account).exec()
+        )
+        # Открытие реестра устройств с учётом роли пользователя.
+        self.add_panel_button(
+            layout,
+            "Устройства",
+            lambda: devices_gui(window, self.client, role)
+        )
+        # Открытие реестра заявок с учётом роли пользователя.
+        self.add_panel_button(
+            layout,
+            "Заявки",
+            lambda: requests_gui(window, self.client, role)
         )
         # Реестры сетевой инфраструктуры доступны администраторам.
         if role in ('sec', 'net'):

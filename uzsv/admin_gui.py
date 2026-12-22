@@ -152,7 +152,7 @@ def users_gui(parent, client, role):
             ("username", "Логин"),
             ("display_name", "ФИО"),
             ("role", "Роль"),
-            ("active", "Активен"),
+            ("active", "Активность"),
         )
     )
     def change(create=False):
