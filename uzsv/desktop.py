@@ -15,7 +15,7 @@ from uzsv.config import ISSUE_URL, MGMT_URL, api_trust
 from uzsv.demo import DemoClient
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 from uzsv.admin_gui import groups_gui, users_gui
-from uzsv.access_gui import devices_gui, requests_gui
+from uzsv.access_gui import credentials_gui, devices_gui, requests_gui
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
@@ -204,6 +204,12 @@ class Shell(QMainWindow):
             layout,
             "Заявки",
             lambda: requests_gui(window, self.client, role)
+        )
+
+        self.add_panel_button(
+            layout,
+            "Сертификаты",
+            lambda: credentials_gui(window, self.client, role)
         )
         # Реестры сетевой инфраструктуры доступны администраторам.
         if role in ('sec', 'net'):

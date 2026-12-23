@@ -166,37 +166,41 @@ def make_crl(directory, revoked, number):
         serialization.Encoding.PEM
     ).decode("ascii")
 
-# Проверка подлинности и актуальности списка отзыва.
-def checked_crl(path, ca_path, minimum=0):
-    # Загрузка доверенного сертификата УЦ.
+# Проверка списка отзыва сертификатов по содержимому PEM.
+# Проверяются издатель, цифровая подпись, срок действия и допустимый минимальный номер версии CRL.
+def verify_crl(pem, ca_path, minimum=0):
     ca = x509.load_pem_x509_certificate(
         Path(ca_path).read_bytes()
     )
-    # Загрузка списка отозванных сертификатов.
     crl = x509.load_pem_x509_crl(
-        Path(path).read_bytes()
+        pem.encode("ascii")
     )
-    # Проверка издателя и криптографической подписи.
-    if (
-        crl.issuer != ca.subject
-        or not crl.is_signature_valid(ca.public_key())
-    ):
+    # Проверка принадлежности списка отзыва соответствующему удостоверяющему центру.
+    if crl.issuer != ca.subject or not crl.is_signature_valid(ca.public_key()):
         raise ValueError(
-            "Список отзыва выпущен другим УЦ или поврежден"
+            "Список отзыва выпущен другим УЦ или повреждён"
         )
-    # Проверка периода действительности CRL.
+    # Проверка периода действия списка отзыва.
     now = datetime.now(UTC)
     if not crl.last_update_utc <= now < crl.next_update_utc:
         raise ValueError(
             "Список отзыва недействителен по времени"
         )
-    # Извлечение порядкового номера списка отзыва.
+    # Получение и проверка номера версии CRL.
     number = crl.extensions.get_extension_for_class(
         x509.CRLNumber
     ).value.crl_number
-    # Защита от применения версии CRL, номер которой ниже допустимого.
     if number < minimum:
         raise ValueError(
             "Версия CRL ниже установленной"
         )
     return crl, number
+
+# Проверка списка отзыва, хранящегося в локальном файле.
+# Использует общую функцию проверки содержимого CRL.
+def checked_crl(path, ca_path, minimum=0):
+    return verify_crl(
+        Path(path).read_text(encoding="ascii"),
+        ca_path,
+        minimum
+    )

@@ -69,7 +69,13 @@ def requests_gui(parent,client,role):
             # Отображение ошибок API и файловой системы.
             except (ClientError,OSError,UnicodeError) as exc:
                 form.note.setText(str(exc))
-        form.add_action("Загрузить CSR",csr_upload)
+        form.add_action("Загрузить CSR", csr_upload)
+
+        # Получение действующего VPN-профиля сотрудником.
+        form.add_action(
+            "Сохранить профиль",
+            lambda: export_profile(form, client)
+        )
     # Согласование заявки доступно администратору ИБ.
     if role == "sec":
         form.register("Согласовать","POST","/v1/requests/{id}/approve",
@@ -91,3 +97,71 @@ def requests_gui(parent,client,role):
             choose=True
         )
     return form.show_grid()
+
+# Формирование реестра сертификатов с учетом полномочий текущего пользователя.
+def credentials_gui(parent, client, role):
+    form = EditGrid(
+        parent,
+        "Мои сертификаты" if role == "staff" else "Сертификаты",
+        client,
+        "/v1/certificates",
+        (
+            ("request_id", "Заявка"),
+            ("cn", "Имя сертификата"),
+            ("serial", "Серийный номер"),
+            ("not_after", "Действителен до"),
+            ("status", "Состояние допуска"),
+            ("revoked_at", "Дата отзыва")
+        )
+    )
+    return form.show_grid()
+
+# Получение VPN-профиля и открытых материалов доверия.
+# Закрытый ключ сотрудника остается в локальном каталоге.
+def export_profile(form, client):
+    try:
+        # Получение идентификатора выбранной заявки.
+        rid = form.selected()
+        # Выбор каталога, содержащего закрытый ключ.
+        folder = QFileDialog.getExistingDirectory(
+            form,
+            "Выберите папку с закрытым ключом employee.key"
+        )
+        # Отмена выбора каталога завершает операцию.
+        if not folder:
+            return
+        base = Path(folder)
+        # Проверка наличия ранее созданного закрытого ключа.
+        if not (base / "employee.key").is_file():
+            raise ClientError(
+                "В выбранной папке отсутствует "
+                "закрытый ключ employee.key."
+            )
+        # Получение профиля через серверный API.
+        data = client.call(
+            "GET",
+            f"/v1/requests/{rid}/profile"
+        )
+        # Перечень разрешенных к сохранению файлов.
+        files = (
+            ("employee.crt", "cert"),
+            ("c2s-ca.crt", "ca"),
+            ("c2s-crl.pem", "crl"),
+            ("as-uzsv.ovpn", "ovpn")
+        )
+        # Сохранение полученных файлов через промежуточные временные файлы.
+        for name, key in files:
+            target = base / name
+            temp = base / (name + ".new")
+            temp.write_text(
+                data[key],
+                encoding="ascii",
+                newline="\n"
+            )
+            temp.replace(target)
+        # Информирование сотрудника о результате операции.
+        form.note.setText(
+            "VPN-профиль и сертификаты успешно сохранены."
+        )
+    except (ClientError, OSError) as exc:
+        form.note.setText(str(exc))

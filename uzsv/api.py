@@ -14,6 +14,7 @@ from uzsv.monitor import router as monitor_router
 from uzsv.accounts import router as accounts_router
 from uzsv.access import router as access_router
 from uzsv.machine import router as machine_router
+from uzsv.profile import router as profile_router
 
 app = FastAPI(title='АС УЗСВ', version='0.1.0')
 
@@ -89,3 +90,6 @@ app.include_router(access_router)
 # Подключение маршрутов машинного API, предназначенных для защищенного взаимодействия исполнительных узлов
 # с серверной частью АС УЗСВ.
 app.include_router(machine_router)
+
+# Подключение маршрутов реестра сертификатов и выдачи VPN-профилей сотрудникам.
+app.include_router(profile_router)
