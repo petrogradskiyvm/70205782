@@ -42,7 +42,7 @@ def requests_gui(parent,client,role):
         )
     )
     # Создание заявки и загрузка CSR доступны сотруднику.
-    if role=="staff":
+    if role == "staff":
         # Подготовка параметров заявки для отправки на сервер.
         def access(data):
             return {"device_id":int(data["device_id"]),"purpose":data["purpose"],
@@ -71,10 +71,23 @@ def requests_gui(parent,client,role):
                 form.note.setText(str(exc))
         form.add_action("Загрузить CSR",csr_upload)
     # Согласование заявки доступно администратору ИБ.
-    if role=="sec":
+    if role == "sec":
         form.register("Согласовать","POST","/v1/requests/{id}/approve",
                       (("owner_ref","Реквизит подтверждения владельца"),),choose=True)
-    # Постановка задания на выпуск доступна сетевому администратору.
-    if role=="net":
-        form.register("Передать на выпуск","POST","/v1/requests/{id}/issue",choose=True)
+    # Операции управления выпуском сертификатов и предоставлением сетевого допуска.
+    if role == "net":
+        # Передача согласованной заявки в очередь удостоверяющего центра.
+        form.register(
+            "Передать на выпуск",
+            "POST",
+            "/v1/requests/{id}/issue",
+            choose=True
+        )
+        # Постановка задания на применение допуска после успешного выпуска сертификата.
+        form.register(
+            "Применить допуск",
+            "POST",
+            "/v1/requests/{id}/apply",
+            choose=True
+        )
     return form.show_grid()

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from uzsv.db import audit, connect, one
 from uzsv.pki import certificate_result, parse_csr
+from uzsv.monitor import Sample, save_sample
 
 # Отдельный маршрутизатор для взаимодействия серверной части системы с исполнительными узлами.
 router = APIRouter(prefix="/machine")
@@ -156,9 +157,30 @@ def accept_issue(db, job, result):
     """, (job["request_id"],))
 
 # Выбор обработчика результата в зависимости от типа выполненного задания.
+# Обработка подтвержденного результата выполнения задания.
 def accept_result(db, job, result):
+    # Обработка результата выпуска сертификата.
     if job["kind"] == "issue":
         accept_issue(db, job, result)
+    # Обработка результата применения сетевого допуска.
+    if job["kind"] == "bind":
+        # Проверка подтверждения установки допуска и соответствия серийного номера сертификата.
+        if (
+            not result.get("bound")
+            or result.get("serial") != job["body"]["serial"]
+        ):
+            raise ValueError(
+                "Привязка не подтверждена"
+            )
+        # Перевод заявки в активное состояние допускается только после подтверждения исполнительным узлом
+        # и при действующем сроке доступа.
+        db.execute("""
+            UPDATE access_requests
+            SET status='active'
+            WHERE id=%s
+                AND status='applying'
+                AND expires_at>now()
+        """, (job["request_id"],))
 
 # Прием результата выполнения задания от аутентифицированного исполнительного узла.
 @router.post("/jobs/{jid}/result")
@@ -218,3 +240,29 @@ def finish_job(jid: UUID, body: JobResult, request: Request):
             state
         )
         return {"state": state}
+
+# Прием телеметрии VPN-подключений от исполнительных узлов с подтвержденной машинной идентичностью.
+@router.post("/observe/{tunnel}")
+def observe(tunnel: str, body: Sample, request: Request):
+    # Прием телеметрии разрешен только VPN-шлюзам.
+    gateway = node(request, {"hq", "bra"})
+    # Определение разрешенных контуров наблюдения для каждой площадки.
+    allowed = {
+        "hq": {"s2s", "c2s"},
+        "bra": {"s2s"}
+    }
+    # Запрет передачи телеметрии от имени контура, не принадлежащего соответствующему шлюзу.
+    if tunnel not in allowed[gateway]:
+        raise HTTPException(
+            403,
+            "Контур недоступен"
+        )
+    # Сохранение полученной телеметрии в PostgreSQL.
+    with connect() as db:
+        save_sample(
+            db,
+            gateway,
+            tunnel,
+            body
+        )
+    return {"received": True}

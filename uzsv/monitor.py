@@ -1,10 +1,6 @@
 # Прием, хранение и выдача наблюдений состояния VPN.
-import hmac
-import os
-
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
-
 from uzsv.auth import identity
 from uzsv.db import connect, rows, one
 
@@ -25,17 +21,6 @@ def save_sample(db, gateway, tunnel, body):
           peers=excluded.peers,
           received_at=now()
     """, (gateway, tunnel, body.running, body.peers))
-
-# Прототип принимает измерения от выделенного наблюдателя шлюза.
-@router.post("/v1/observe")
-def observe(body: Sample, request: Request):
-    expected = os.getenv("UZSV_OBSERVE_KEY", "")
-    supplied = request.headers.get("x-uzsv-observe", "")
-    if not expected or not hmac.compare_digest(expected, supplied):
-        raise HTTPException(403, "Неверный источник телеметрии")
-    with connect() as db:
-        save_sample(db, "hq", "s2s", body)
-    return {"received": True}
 
 # Отсутствие пробы, устаревшие данные и отказ службы показываются отдельно.
 @router.get("/v1/monitor")

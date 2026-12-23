@@ -276,3 +276,90 @@ def issue(rid: int, request: Request):
         # Регистрация операции в журнале аудита.
         audit(db, actor["username"], "request.issue", rid)
         return {"id": job, "state": "queued"}
+
+# Постановка задания на предоставление сетевого допуска после успешного выпуска сертификата сотрудника.
+@router.post("/requests/{rid}/apply", status_code=202)
+def activate(rid: int, request: Request):
+    with connect() as db:
+        # Предоставление сетевого допуска разрешено исключительно сетевому администратору.
+        actor = identity(db, request, {"net"})
+
+        # Транзакционная блокировка предотвращает конкурентное назначение фиксированного VPN-адреса.
+        db.execute(
+            "SELECT pg_advisory_xact_lock(11010)"
+        )
+        # Проверка наличия ранее созданного задания.
+        # Повторный запрос возвращает его идентификатор вместо создания дублирующей записи.
+        existing = one(db, """
+            SELECT id,state
+            FROM jobs
+            WHERE request_id=%s AND kind='bind'
+        """, (rid,))
+        if existing:
+            return existing
+        # Проверка состояния заявки и срока доступа.
+        row = require_status(db, rid, "issued")
+        # Проверка действующего членства сотрудника в группе доступа и разделения полномочий.
+        if (
+            not teacher_member(db, row["owner_id"])
+            or row["approved_by"] == actor["id"]
+        ):
+            raise HTTPException(
+                409,
+                "Основание допуска недействительно"
+            )
+        # Проверка доступности единственного фиксированного VPN-адреса учебного прототипа.
+        if one(db, """
+            SELECT id
+            FROM access_requests
+            WHERE status IN (
+                'applying',
+                'active',
+                'revoking'
+            )
+        """):
+            raise HTTPException(
+                409,
+                "Фиксированный адрес занят"
+            )
+        # Получение действительного и неотозванного сертификата сотрудника.
+        cert = one(db, """
+            SELECT cn,serial,pem
+            FROM certificates
+            WHERE request_id=%s
+                AND revoked_at IS NULL
+                AND not_after>now()
+        """, (rid,))
+        if not cert:
+            raise HTTPException(
+                409,
+                "Удостоверение недействительно"
+            )
+        # Создание задания на применение сетевого допуска для исполнительного узла головной площадки.
+        job = enqueue(
+            db,
+            "hq",
+            "bind",
+            dict(
+                cert,
+                expires_at=row["expires_at"].isoformat()
+            ),
+            rid
+        )
+        # Перевод заявки в состояние применения допуска.
+        db.execute("""
+            UPDATE access_requests
+            SET status='applying'
+            WHERE id=%s
+        """, (rid,))
+        # Регистрация административной операции в журнале аудита.
+        audit(
+            db,
+            actor["username"],
+            "request.apply",
+            rid
+        )
+        return {
+            "id": job,
+            "state": "queued"
+        }

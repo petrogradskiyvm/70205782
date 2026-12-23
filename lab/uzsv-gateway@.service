@@ -1,0 +1,17 @@
+# Шаблон службы исполнительного агента VPN-шлюза.
+[Unit]
+Description=Gateway worker for AS UZSV (%i)
+
+[Service]
+
+# Выполнение одного цикла обработки задания.
+Type=oneshot
+
+# Запуск от отдельной системной учетной записи.
+User=uzsv-agent
+
+# Рабочий каталог программных компонентов.
+WorkingDirectory=/opt/uzsv-gw
+
+# Запуск агента с идентификатором конкретного шлюза.
+ExecStart=/opt/uzsv-gw/.venv/bin/python -m lab.gw_worker %i
