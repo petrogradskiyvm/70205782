@@ -1,0 +1,76 @@
+#!/opt/uzsv-gw/.venv/bin/python
+
+# Компонент проверки доверия и действительности VPN-допуска на шлюзе Client-to-Site.
+import json
+import os
+from pathlib import Path
+import sys
+
+# Подключение каталога компонентов АС УЗСВ.
+sys.path.insert(0, "/opt/uzsv-gw")
+
+from uzsv.pki import checked_crl
+from datetime import datetime, timezone
+
+# Каталог конфигурации и ключевых материалов C2S.
+DIRECTORY = Path("/etc/openvpn/uzsv-c2s")
+
+# Проверка списка отзыва и локального допуска клиента.
+def check(args):
+    # Определение минимального допустимого номера CRL.
+    floor = DIRECTORY / "crl.number"
+    minimum = (
+        int(floor.read_text())
+        if floor.exists()
+        else 1
+    )
+    # Проверка издателя, подписи, срока действия и номера списка отозванных сертификатов.
+    crl, _ = checked_crl(
+        DIRECTORY / "crl.pem",
+        DIRECTORY / "ca.crt",
+        minimum
+    )
+    # Дополнительная проверка конечного сертификата непосредственно при подключении VPN-клиента.
+    if args and args[0] == "peer" and args[1] == "0":
+        # Загрузка локально зарегистрированного допуска.
+        member = json.loads(
+            (DIRECTORY / "binding.json").read_text()
+        )
+        # Проверка срока действия разрешения сотрудника.
+        if (
+            datetime.fromisoformat(member["expires_at"])
+            <= datetime.now(timezone.utc)
+        ):
+            raise ValueError("Срок допуска истёк")
+        # Получение серийного номера клиентского сертификата из переменной окружения OpenVPN.
+        serial = int(os.environ["tls_serial_0"])
+        # Серийный номер должен соответствовать локальному допуску и отсутствовать в списке отзыва.
+        if (
+            serial != int(member["serial"])
+            or crl.get_revoked_certificate_by_serial_number(
+                serial
+            )
+        ):
+            raise ValueError(
+                "Серийный номер вне локального допуска"
+            )
+
+# Точка входа локального механизма проверки.
+if __name__ == "__main__":
+
+    try:
+        check(sys.argv[1:])
+
+    # При ошибке проверки запуск или подключение завершается с ненулевым кодом возврата.
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError
+    ) as exc:
+        print(
+            "C2S: проверка доверия не пройдена",
+            type(exc).__name__,
+            file=sys.stderr
+        )
+        sys.exit(1)

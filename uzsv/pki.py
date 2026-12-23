@@ -129,3 +129,74 @@ def certificate_result(cert):
             NameOID.COMMON_NAME
         )[0].value
     }
+
+# Формирование подписанного списка отозванных сертификатов Client-to-Site.
+def make_crl(directory, revoked, number):
+    # Загрузка сертификата и закрытого ключа УЦ.
+    ca, key = load_trust(directory)
+    # Определение текущего времени в UTC.
+    now = datetime.now(UTC)
+    # Формирование списка отзыва с установленным сроком действия и порядковым номером.
+    builder = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(ca.subject)
+        .last_update(now)
+        .next_update(now + timedelta(hours=24))
+        .add_extension(
+            x509.CRLNumber(number),
+            critical=False
+        )
+    )
+
+    # Включение сведений об отозванных сертификатах: серийного номера и времени отзыва.
+    for serial, when in revoked:
+        item = (
+            x509.RevokedCertificateBuilder()
+            .serial_number(int(serial))
+            .revocation_date(when)
+            .build()
+        )
+        builder = builder.add_revoked_certificate(item)
+
+    # Подписание списка закрытым ключом УЦ и преобразование результата в формат PEM.
+    return builder.sign(
+        key,
+        hashes.SHA256()
+    ).public_bytes(
+        serialization.Encoding.PEM
+    ).decode("ascii")
+
+# Проверка подлинности и актуальности списка отзыва.
+def checked_crl(path, ca_path, minimum=0):
+    # Загрузка доверенного сертификата УЦ.
+    ca = x509.load_pem_x509_certificate(
+        Path(ca_path).read_bytes()
+    )
+    # Загрузка списка отозванных сертификатов.
+    crl = x509.load_pem_x509_crl(
+        Path(path).read_bytes()
+    )
+    # Проверка издателя и криптографической подписи.
+    if (
+        crl.issuer != ca.subject
+        or not crl.is_signature_valid(ca.public_key())
+    ):
+        raise ValueError(
+            "Список отзыва выпущен другим УЦ или поврежден"
+        )
+    # Проверка периода действительности CRL.
+    now = datetime.now(UTC)
+    if not crl.last_update_utc <= now < crl.next_update_utc:
+        raise ValueError(
+            "Список отзыва недействителен по времени"
+        )
+    # Извлечение порядкового номера списка отзыва.
+    number = crl.extensions.get_extension_for_class(
+        x509.CRLNumber
+    ).value.crl_number
+    # Защита от применения версии CRL, номер которой ниже допустимого.
+    if number < minimum:
+        raise ValueError(
+            "Версия CRL ниже установленной"
+        )
+    return crl, number
