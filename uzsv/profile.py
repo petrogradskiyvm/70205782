@@ -3,7 +3,6 @@
 from hashlib import sha256
 from pathlib import Path
 import os
-
 from fastapi import APIRouter, HTTPException, Request
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
@@ -12,7 +11,6 @@ from uzsv.pki import verify_crl
 router = APIRouter(prefix="/v1")
 
 # Шаблон конфигурации клиентского подключения OpenVPN.
-# Закрытый ключ хранится на рабочей станции сотрудника.
 TEMPLATE = """client
 dev tun
 proto udp4
@@ -33,7 +31,7 @@ persist-key
 verb 3
 """
 
-# Получение реестра сертификатов с учетом принадлежности сертификата и полномочий пользователя.
+# Формирование реестра сертификатов с учетом принадлежности сертификата и полномочий пользователя.
 @router.get("/certificates")
 def certificates(request: Request):
     with connect() as db:
@@ -59,9 +57,9 @@ def profile(rid: int, request: Request):
     with connect() as db:
         # Получение профиля доступно сотруднику.
         user = identity(db, request, {"staff"})
-        # Проверка принадлежности заявки, ее состояния, срока действия допуска и сертификата.
+        # Проверка принадлежности заявки, состояния допуска, срока действия сертификата и отсутствия отзыва.
         cert = one(db, """
-            SELECT c.pem
+            SELECT c.pem, c.serial
             FROM certificates c
             JOIN access_requests r ON r.id = c.request_id
             WHERE r.id = %s
@@ -76,24 +74,23 @@ def profile(rid: int, request: Request):
                 404,
                 "Действующий собственный допуск отсутствует"
             )
-        # Получение каталога открытых материалов доверия.
+        # Определение каталога материалов доверия.
         directory = Path(
             os.getenv("UZSV_PKI_DIR", "/etc/uzsv")
         )
         ca_path = directory / "c2s-ca.crt"
         crl_path = directory / "c2s-crl.pem"
-        # Чтение сертификата УЦ и проверка актуальности CRL.
+        # Получение сертификата УЦ и проверка списка отзыва.
         try:
             ca_pem = ca_path.read_text(encoding="ascii")
             crl_pem = crl_path.read_text(encoding="ascii")
-
             verify_crl(crl_pem, ca_path)
         except (ValueError, OSError) as exc:
             raise HTTPException(
                 503,
                 "Материалы доверия недоступны или устарели"
             ) from exc
-        # Вычисление контрольной суммы шаблона.
+        # Вычисление контрольной суммы конфигурации.
         digest = sha256(
             TEMPLATE.encode("ascii")
         ).hexdigest()
@@ -109,10 +106,51 @@ def profile(rid: int, request: Request):
             "profile.export",
             rid
         )
-        # Передача только конфигурации и открытых криптографических материалов.
+        # Передача открытых материалов и сведений, необходимых для проверки принадлежности профиля.
         return {
+            "request_id": rid,
+            "owner_id": user["id"],
+            "serial": str(cert["serial"]),
             "ovpn": TEMPLATE,
             "cert": cert["pem"],
             "ca": ca_pem,
             "crl": crl_pem
         }
+
+# Получение актуальных сведений о собственном VPN-допуске без формирования и повторной выдачи профиля.
+@router.get("/requests/{rid}/vpn-info")
+def vpn_info(rid: int, request: Request):
+    with connect() as db:
+        # Просмотр собственного допуска доступен сотруднику.
+        user = identity(db, request, {"staff"})
+        # Определение актуального состояния допуска.
+        info = one(db, """
+            SELECT r.status,
+                   r.expires_at,
+                   c.not_after,
+                   c.revoked_at,
+                   (
+                       r.status = 'active'
+                       AND r.expires_at > now()
+                       AND c.not_after > now()
+                       AND c.revoked_at IS NULL
+                   ) IS TRUE AS allowed
+            FROM access_requests r
+            LEFT JOIN certificates c
+                ON c.request_id = r.id
+            WHERE r.id = %s
+              AND r.owner_id = %s
+        """, (rid, user["id"]))
+        if not info:
+            raise HTTPException(
+                404,
+                "Заявка не найдена"
+            )
+        # Уточнение отображаемого состояния при окончании срока действия либо отзыве сертификата.
+        if info["status"] == "active" and not info["allowed"]:
+            info["status"] = (
+                "expired"
+                if not info["revoked_at"]
+                else "revoked"
+            )
+        return info

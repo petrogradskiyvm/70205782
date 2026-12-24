@@ -3,6 +3,11 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog
 from uzsv.client import ClientError
 from uzsv.widgets import EditGrid
+from uzsv.vpn_material import (
+    bundle_certificate,
+    profile_directory,
+    store_bundle
+)
 
 # Формирование реестра устройств с учетом полномочий пользователя.
 def devices_gui(parent,client,role):
@@ -116,52 +121,63 @@ def credentials_gui(parent, client, role):
     )
     return form.show_grid()
 
-# Получение VPN-профиля и открытых материалов доверия.
-# Закрытый ключ сотрудника остается в локальном каталоге.
+# Получение и сохранение VPN-профиля сотрудника.
+# Открытые материалы сохраняются в каталоге выбранной заявки.
 def export_profile(form, client):
     try:
         # Получение идентификатора выбранной заявки.
         rid = form.selected()
-        # Выбор каталога, содержащего закрытый ключ.
-        folder = QFileDialog.getExistingDirectory(
-            form,
-            "Выберите папку с закрытым ключом employee.key"
-        )
-        # Отмена выбора каталога завершает операцию.
-        if not folder:
-            return
-        base = Path(folder)
-        # Проверка наличия ранее созданного закрытого ключа.
-        if not (base / "employee.key").is_file():
-            raise ClientError(
-                "В выбранной папке отсутствует "
-                "закрытый ключ employee.key."
-            )
-        # Получение профиля через серверный API.
+        # Получение VPN-профиля через серверный API.
         data = client.call(
             "GET",
             f"/v1/requests/{rid}/profile"
         )
-        # Перечень разрешенных к сохранению файлов.
-        files = (
-            ("employee.crt", "cert"),
-            ("c2s-ca.crt", "ca"),
-            ("c2s-crl.pem", "crl"),
-            ("as-uzsv.ovpn", "ovpn")
-        )
-        # Сохранение полученных файлов через промежуточные временные файлы.
-        for name, key in files:
-            target = base / name
-            temp = base / (name + ".new")
-            temp.write_text(
-                data[key],
-                encoding="ascii",
-                newline="\n"
+        # Обработка профиля демонстрационного режима.
+        if data.get("demo"):
+            folder = QFileDialog.getExistingDirectory(
+                form,
+                "Папка для имитации"
             )
-            temp.replace(target)
-        # Информирование сотрудника о результате операции.
-        form.note.setText(
-            "VPN-профиль и сертификаты успешно сохранены."
+            if folder:
+                (Path(folder) / "profile-demo.txt").write_text(
+                    data["profile"],
+                    encoding="utf-8"
+                )
+                form.note.setText(
+                    "Сохранена учебная имитация профиля."
+                )
+            return
+        # Получение сведений об авторизованном сотруднике.
+        account = client.call(
+            "GET",
+            "/v1/me"
         )
-    except (ClientError, OSError) as exc:
+        # Определение каталога конкретной заявки.
+        directory = profile_directory(rid)
+        # Проверка наличия соответствующего закрытого ключа.
+        if not (directory / "employee.key").is_file():
+            raise ValueError(
+                "В каталоге выбранной заявки отсутствует "
+                "закрытый ключ employee.key."
+            )
+        # Проверка принадлежности профиля и сертификата.
+        bundle_certificate(
+            data,
+            rid,
+            account["id"]
+        )
+        # Сохранение проверенных открытых материалов.
+        store_bundle(
+            directory,
+            data
+        )
+        form.note.setText(
+            "VPN-профиль и открытые материалы успешно сохранены."
+        )
+    except (
+        ClientError,
+        OSError,
+        ValueError,
+        UnicodeError
+    ) as exc:
         form.note.setText(str(exc))

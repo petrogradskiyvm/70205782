@@ -13,6 +13,8 @@ from uzsv.help import HelpDialog
 from uzsv.client import ClientError, HttpClient, InvalidResponse
 from uzsv.config import ISSUE_URL, MGMT_URL, api_trust
 from uzsv.demo import DemoClient
+from uzsv.vpn import SimulatedVpn, WindowsVpn
+from uzsv.vpn_gui import VpnDialog
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 from uzsv.admin_gui import groups_gui, users_gui
 from uzsv.access_gui import credentials_gui, devices_gui, requests_gui
@@ -24,7 +26,13 @@ class Shell(QMainWindow):
         # Запрет одновременного выбора несовместимых режимов.
         if demo and issue:
             raise ValueError("Выберите только один режим")
+        # Сохранение выбранного режима работы приложения.
         self.demo = demo
+        self.issue = issue
+        # Контроллер текущего VPN-подключения.
+        self.vpn = None
+        # Признак неподтвержденного завершения VPN-сеанса.
+        self.vpn_cleanup_failed = False
         # Формирование наименования текущего режима работы.
         self.mode = (
             "Демонстрационный режим"
@@ -33,7 +41,7 @@ class Shell(QMainWindow):
             if issue
             else "Стенд · управление"
         )
-        self.setWindowTitle(f"АС УЗСВ — {self.mode}")
+        self.setWindowTitle(f"АС УЗСВ - {self.mode}")
         # Выбор демонстрационного или сетевого клиента.
         if demo:
             self.client = DemoClient()
@@ -48,28 +56,35 @@ class Shell(QMainWindow):
         self.connection_state = None
         self.auth_state = None
         self.connection_message = (
-            'Состояние сервера не проверено'
+            "Состояние сервера не проверено"
         )
+
     # Освобождение ресурсов демонстрационного клиента.
     def close_client(self):
         if self.demo:
             self.client.close()
-    # Основной цикл работы приложения.
+
+    # Основной цикл пользовательских сеансов приложения.
     def run(self):
         while True:
             # Отмена входа завершает работу приложения.
             if not self.open_login():
                 return
             try:
+                # Отображение рабочей панели сотрудника.
                 self.open_panel()
             finally:
-                # Закрытие панели завершает текущий сеанс.
+                # Закрытие панели завершает текущий пользовательский сеанс и VPN-подключение.
                 self.end_session()
+            # Запрет перехода к новому сеансу, если завершение предыдущего VPN не подтверждено.
+            if self.vpn_cleanup_failed:
+                return
+
     # Открытие формы входа с автоматической диагностикой сервера.
     def open_login(self):
         login = LoginDialog(self, self.authenticate_user)
         login.setWindowTitle(
-            f"АС УЗСВ — Вход · {self.mode}"
+            f"АС УЗСВ - Вход · {self.mode}"
         )
         login.set_connection_state(
             'Состояние подключения не проверено'
@@ -138,13 +153,13 @@ class Shell(QMainWindow):
         # Размер рабочей панели определяется доступными функциями.
         if role == 'staff':
             window.setWindowTitle(
-                f'Панель пользователя — {self.mode}'
+                f'Панель пользователя - {self.mode}'
             )
-            window.resize(520, 230)
+            window.resize(550, 390 if self.issue else 320)
             window.setMinimumSize(480, 220)
         else:
             window.setWindowTitle(
-                f'Панель администратора — {self.mode}'
+                f'Панель администратора - {self.mode}'
             )
             window.resize(640, 380)
             window.setMinimumSize(520, 340)
@@ -193,24 +208,30 @@ class Shell(QMainWindow):
             'Личный кабинет',
             lambda: Cabinet(window, self.account).exec()
         )
-        # Открытие реестра устройств с учётом роли пользователя.
+        # Открытие реестра устройств с учетом роли пользователя.
         self.add_panel_button(
             layout,
             "Устройства",
             lambda: devices_gui(window, self.client, role)
         )
-        # Открытие реестра заявок с учётом роли пользователя.
+        # Открытие реестра заявок с учетом роли пользователя.
         self.add_panel_button(
             layout,
             "Заявки",
             lambda: requests_gui(window, self.client, role)
         )
-
         self.add_panel_button(
             layout,
             "Сертификаты",
             lambda: credentials_gui(window, self.client, role)
         )
+        # Управление реальным VPN доступно сотруднику в выделенной зоне выдачи.
+        if role == "staff" and self.issue:
+            self.add_panel_button(
+                layout,
+                "Мои VPN-подключение",
+                lambda: self.open_vpn(window)
+            )
         # Реестры сетевой инфраструктуры доступны администраторам.
         if role in ('sec', 'net'):
             self.add_inventory_actions(window, layout)
@@ -257,6 +278,34 @@ class Shell(QMainWindow):
             self.connection_state = None
             self.auth_state = None
             window.deleteLater()
+
+    # Открытие формы управления личным VPN-подключением.
+    def open_vpn(self, parent):
+        # Проверка роли и допустимого режима работы.
+        if (
+            self.account["role"] != "staff"
+            or not (self.issue or self.demo)
+        ):
+            return
+        # Создание единственного контроллера VPN в рамках пользовательского сеанса.
+        if self.vpn is None:
+            self.vpn = (
+                SimulatedVpn(self.client)
+                if self.demo
+                else WindowsVpn()
+            )
+        # Формирование диалога управления VPN.
+        dialog = VpnDialog(
+            parent,
+            self.client,
+            self.account,
+            self.vpn,
+            self.demo
+        )
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     # Кнопки панели используют единый способ подключения обработчиков Qt.
     def add_panel_button(self, layout, text, action):
@@ -325,24 +374,44 @@ class Shell(QMainWindow):
                 show
             )
 
-    # Завершение пользовательского сеанса и очистка состояния клиента.
+    # Завершение пользовательского сеанса, отключение VPN и очистка состояния клиента.
     def end_session(self, parent=None):
+        # Завершение VPN-подключения текущего сотрудника.
+        if self.vpn is not None:
+            confirmed = self.vpn.disconnect(wait=True)
+            # Проверка завершения рабочего потока и отсутствия неопределенного состояния процесса OpenVPN.
+            self.vpn_cleanup_failed = (
+                    not confirmed
+                    or self.vpn.snapshot.state == "unknown"
+            )
+            self.vpn = None
+            # При неподтвержденном завершении VPN запрещается переход к новому пользовательскому сеансу.
+            if self.vpn_cleanup_failed:
+                QMessageBox.warning(
+                    parent or self,
+                    "VPN",
+                    "Выход OpenVPN не подтвержден. "
+                    "Приложение завершит работу."
+                )
         try:
+            # Завершение серверного сеанса пользователя.
             if self.client.token:
                 self.client.call(
-                    'POST',
-                    '/v1/logout'
+                    "POST",
+                    "/v1/logout"
                 )
         except ClientError as exc:
+            # Серверный сеанс уже недействителен.
             if exc.status == 401:
                 return
             QMessageBox.warning(
                 parent if parent is not None else self,
-                'Ошибка завершения сеанса',
-                'Сервер не подтвердил завершение сеанса.\n'
-                f'{exc}'
+                "Ошибка завершения сеанса",
+                "Сервер не подтвердил завершение сеанса.\n"
+                f"{exc}"
             )
         finally:
+            # Очистка локальных данных аутентификации.
             self.client.token = None
             self.account = None
 
