@@ -18,6 +18,7 @@ from uzsv.vpn_gui import VpnDialog
 from uzsv.widgets import Cabinet, Grid, ROLE_NAMES
 from uzsv.admin_gui import groups_gui, users_gui
 from uzsv.access_gui import credentials_gui, devices_gui, requests_gui
+from uzsv.policy_gui import policies_gui
 
 class Shell(QMainWindow):
     # Инициализация клиента и состояния приложения.
@@ -245,6 +246,17 @@ class Shell(QMainWindow):
                 "Группы",
                 lambda: groups_gui(window, self.client, role)
             )
+            # Управление межплощадочной сетевой политикой доступно административным ролям рабочего стенда.
+            if not self.demo:
+                self.add_panel_button(
+                    layout,
+                    "Сетевая политика",
+                    lambda: policies_gui(
+                        window,
+                        self.client,
+                        role
+                    )
+                )
         layout.addStretch()
         # Кнопка завершения пользовательского сеанса.
         leave = QPushButton('Завершить сеанс')

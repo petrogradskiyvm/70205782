@@ -11,6 +11,7 @@ import tempfile
 
 from cryptography import x509
 from uzsv.pki import certificate_result, checked_crl, verify_crl
+from lab.policy_apply import apply_policy, restore_policy
 
 # Каталог конфигурации и ключевых материалов C2S.
 BASE = Path("/etc/openvpn/uzsv-c2s")
@@ -386,6 +387,33 @@ def watch():
 
 # Выбор разрешенной привилегированной операции.
 def execute(task):
+    # Определение принадлежности исполнительного узла к головной площадке или филиалу.
+    hostname = socket.gethostname().split(".")[0].lower()
+    expected = {
+        "hq-gw": "hq",
+        "bra-gw": "bra"
+    }.get(hostname)
+    if expected is None:
+        raise ValueError(
+            "Неизвестный исполнительный узел"
+        )
+    # Применение согласованной версии сетевой политики.
+    # Операция доступна обоим VPN-шлюзам.
+    if task["kind"] == "policy":
+        return apply_policy(
+            task["body"],
+            run,
+            atom,
+            expected
+        )
+    # Восстановление последней сохраненной версии межплощадочной сетевой политики.
+    if task["kind"] == "restore-policy":
+        return restore_policy(run)
+    # Операции персонального Client-to-Site VPN-доступа разрешены только на шлюзе головной площадки.
+    if expected != "hq":
+        raise ValueError(
+            "Операция доступна только на HQ"
+        )
     # Предоставление сетевого допуска.
     if task["kind"] == "bind":
         return bind(task["body"])

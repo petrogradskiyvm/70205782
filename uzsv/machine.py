@@ -214,6 +214,10 @@ def accept_issue(db, job, result):
 
 # Проверка результатов выполнения заданий машинными агентами.
 def accept_result(db, job, result):
+    # Обработка подтверждения применения межплощадочной сетевой политики исполнительным VPN-шлюзом.
+    if job["kind"] == "policy":
+        accept_policy(db, job, result)
+        return
     # Обработка результата отзыва сертификата на УЦ.
     if job["kind"] == "revoke-ca":
         pem = result["crl"]
@@ -539,3 +543,98 @@ def refresh_crl(body: CRLBody, request: Request):
         return {
             "number": number
         }
+
+# Обработка подтверждения применения версии сетевой политики.
+# Версия считается полностью примененной только после получения корректных подтверждений от обоих VPN-шлюзов.
+def accept_policy(db, job, result):
+    # Получение параметров исходного задания.
+    spec = job["body"]["spec"]
+    version = job["body"]["version"]
+    target = job["target"]
+    # Проверка принадлежности задания допустимому шлюзу.
+    if (
+        target not in {"hq", "bra"}
+        or job["body"]["target"] != target
+    ):
+        raise ValueError(
+            "Некорректный исполнитель сетевой политики"
+        )
+    # Формирование ожидаемого результата исполнения.
+    wanted = {
+        "version": version,
+        "digest": job["body"]["digest"],
+        "permitted": spec["permitted"]
+    }
+    # Проверка соответствия подтверждения исходному заданию.
+    if (
+        result != wanted
+        or type(result.get("version")) is not int
+        or type(result.get("permitted")) is not bool
+    ):
+        raise ValueError(
+            "Версия шлюза не подтверждена"
+        )
+    # Блокировка записи версии политики исключает одновременную обработку подтверждений двух шлюзов.
+    policy = one(db, """
+        SELECT id, state, digest
+        FROM policy_versions
+        WHERE id=%s
+        FOR UPDATE
+    """, (version,))
+    # Проверка состояния согласованной версии политики.
+    if (
+        not policy
+        or policy["state"] != "applying"
+        or policy["digest"] != wanted["digest"]
+    ):
+        raise ValueError(
+            "Некорректное состояние сетевой политики"
+        )
+    # Регистрация подтверждения конкретного VPN-шлюза с проверкой соответствия версии и задания.
+    receipt = one(db, """
+        UPDATE policy_receipts
+        SET seen_at=now()
+        WHERE version=%s
+          AND target=%s
+          AND job_id=%s
+        RETURNING target
+    """, (
+        version,
+        target,
+        job["id"]
+    ))
+    if not receipt:
+        raise ValueError(
+            "Ожидаемое подтверждение шлюза отсутствует"
+        )
+    # Обновление сведений о действующей версии шлюза.
+    db.execute("""
+        UPDATE policy_targets
+        SET version=%s,
+            permitted=%s
+        WHERE target=%s
+    """, (
+        version,
+        result["permitted"],
+        target
+    ))
+    # Получение подтверждений исполнительных узлов.
+    receipts = rows(db, """
+        SELECT target, seen_at
+        FROM policy_receipts
+        WHERE version=%s
+    """, (version,))
+    # Завершение применения допускается только при наличии подтверждений HQ-GW и BRA-GW.
+    if (
+        {receipt["target"] for receipt in receipts}
+        == {"hq", "bra"}
+        and all(
+            receipt["seen_at"] is not None
+            for receipt in receipts
+        )
+    ):
+        db.execute("""
+            UPDATE policy_versions
+            SET state='applied'
+            WHERE id=%s
+        """, (version,))

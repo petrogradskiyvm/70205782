@@ -1,23 +1,55 @@
-# BRA-GW проверяет направления пересылки со стороны филиала.
+# Правила межсетевого экранирования VPN-шлюза филиала.
+# Фильтрация межплощадочного сетевого взаимодействия согласно утвержденной версии сетевой политики.
+
 flush ruleset
+
 table inet uzsv {
+
+    # Управляемый набор адресов межплощадочной сетевой политики.
+    set s2s_allow {
+        type ipv4_addr
+    }
+
+    # Фильтрация трафика, адресованного самому шлюзу.
     chain input {
-        type filter hook input priority filter; policy drop;
+        type filter hook input priority filter;
+        policy drop;
+
+        # Разрешение обмена через локальный интерфейс.
         iifname "lo" accept
+
+        # Разрешение пакетов установленных соединений.
         ct state established,related accept
+
+        # Служебный NAT для настройки виртуальной машины.
         iifname "setupnat" udp sport 67 udp dport 68 accept
         iifname "setupnat" tcp dport 22 accept
+
+        # Запрет остального входящего трафика.
         counter drop
     }
 
-    # Правила проверяют пары интерфейсов, адреса и состояние соединения.
+    # Фильтрация транзитного сетевого трафика.
     chain forward {
-        type filter hook forward priority filter; policy drop;
+        type filter hook forward priority filter;
+        policy drop;
+
+        # Отбрасывание пакетов с недопустимым состоянием.
         ct state invalid drop
-        iifname "brasvc" oifname "tun-s2s-a" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
-        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp sport 443 ct state established counter accept
-        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp dport 443 ct state { new, established } counter accept
-        iifname "brasvc" oifname "tun-s2s-a" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
+
+        # HTTPS-взаимодействие филиала с головной площадкой.
+        iifname "brasvc" oifname "tun-s2s-a" ip saddr @s2s_allow ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
+
+        # Ответный трафик головной площадки.
+        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr @s2s_allow tcp sport 443 ct state established counter accept
+
+        # HTTPS-взаимодействие головной площадки с филиалом.
+        iifname "tun-s2s-a" oifname "brasvc" ip saddr 10.64.10.10 ip daddr @s2s_allow tcp dport 443 ct state { new, established } counter accept
+
+        # Ответный трафик филиала.
+        iifname "brasvc" oifname "tun-s2s-a" ip saddr @s2s_allow ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
+
+        # Запрет остального транзитного трафика.
         counter drop
     }
 }

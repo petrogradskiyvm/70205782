@@ -1,10 +1,17 @@
 # Правила межсетевого экранирования головной площадки.
 # Поддержка независимых контуров Site-to-Site и Client-to-Site.
+
 flush ruleset
 
 table inet uzsv {
 
-    # Динамический набор разрешенных IP-адресов сотрудников.
+    # Управляемый набор адресов межплощадочной сетевой политики.
+    # Изменяется при применении согласованных версий политики.
+    set s2s_allow {
+        type ipv4_addr
+    }
+
+    # Динамический набор разрешенных VPN-адресов сотрудников.
     # Каждый элемент может иметь ограниченный срок действия.
     set staff_allow {
         type ipv4_addr
@@ -41,29 +48,29 @@ table inet uzsv {
         type filter hook forward priority filter;
         policy drop;
 
-        # Отбрасывание пакетов с недопустимым
-        # состоянием отслеживаемого соединения.
+        # Отбрасывание пакетов с недопустимым состоянием.
         ct state invalid drop
 
-        # Доступ сотрудника к учебному HTTPS-ресурсу
-        # разрешается только при наличии адреса
-        # в динамическом наборе staff_allow.
+        # Доступ сотрудника к учебному ресурсу TEACHER.
+        # Разрешается только при наличии адреса в staff_allow.
         iifname "tun-c2s" oifname "hqsvc" ip saddr @staff_allow ip daddr 10.64.10.20 tcp dport 443 ct state { new, established } counter accept
 
         # Разрешение ответного трафика учебного ресурса.
         iifname "hqsvc" oifname "tun-c2s" ip saddr 10.64.10.20 ip daddr @staff_allow tcp sport 443 ct state established counter accept
 
-        # Разрешенный обмен между сервисными сегментами
-        # головного офиса и филиала через Site-to-Site VPN.
-        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp dport 443 ct state { new, established } counter accept
+        # Разрешение HTTPS-взаимодействия головной площадки с филиалом согласно действующей сетевой политике.
+        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr @s2s_allow tcp dport 443 ct state { new, established } counter accept
 
-        iifname "tun-s2s-a" oifname "hqsvc" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
+        # Ответный трафик филиала.
+        iifname "tun-s2s-a" oifname "hqsvc" ip saddr @s2s_allow ip daddr 10.64.10.10 tcp sport 443 ct state established counter accept
 
-        iifname "tun-s2s-a" oifname "hqsvc" ip saddr 10.64.20.10 ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
+        # Разрешение HTTPS-взаимодействия филиала с информационным ресурсом головной площадки.
+        iifname "tun-s2s-a" oifname "hqsvc" ip saddr @s2s_allow ip daddr 10.64.10.10 tcp dport 443 ct state { new, established } counter accept
 
-        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr 10.64.20.10 tcp sport 443 ct state established counter accept
+        # Ответный трафик головной площадки.
+        iifname "hqsvc" oifname "tun-s2s-a" ip saddr 10.64.10.10 ip daddr @s2s_allow tcp sport 443 ct state established counter accept
 
-        # Запрет всего остального транзитного трафика.
+        # Запрет остального транзитного трафика.
         counter drop
     }
 }

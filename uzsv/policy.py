@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StrictInt, StrictBool
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
 from uzsv.rules import checked_rule, digest_policy
+from uzsv.jobs import enqueue
 
 router = APIRouter(prefix="/v1")
 
@@ -152,3 +153,95 @@ def approve_policy(
             "state": "approved",
             "id": pid
         }
+
+# Применение согласованной версии межплощадочной сетевой политики.
+# Операция доступна только сетевому администратору.
+# Для каждого VPN-шлюза формируется отдельное задание, выполнение которого должно быть подтверждено исполнителем.
+@router.post("/policies/{pid}/apply", status_code=202)
+def apply(pid: int, request: Request):
+    with connect() as db:
+        actor = identity(db, request, {"net"})
+        # Транзакционная блокировка предотвращает одновременное применение нескольких версий политики.
+        db.execute(
+            "SELECT pg_advisory_xact_lock(64032)"
+        )
+        # Повторный запрос не приводит к созданию дублирующих заданий на применение политики.
+        old = one(
+            db,
+            "SELECT state FROM policy_versions WHERE id=%s",
+            (pid,)
+        )
+        if old and old["state"] in ("applying", "applied"):
+            return old
+        # Запрет применения новой версии при наличии незавершенного изменения сетевой политики.
+        if one(db, """
+            SELECT id
+            FROM policy_versions
+            WHERE state='applying'
+            LIMIT 1
+        """):
+            raise HTTPException(
+                409,
+                "Есть незавершённое изменение"
+            )
+        # Получение согласованной версии политики.
+        item = find_policy(db, pid, "approved")
+        # Получение действующих версий обоих VPN-шлюзов.
+        targets = rows(db, """
+            SELECT target, version
+            FROM policy_targets
+            ORDER BY target
+        """)
+        bases = item["spec"]["bases"]
+        # Проверка разделения полномочий, состава шлюзов и соответствия их действующих версий базовым.
+        if (
+            item["approver"] == actor["id"]
+            or set(bases) != {"hq", "bra"}
+            or {target["target"] for target in targets}
+            != {"hq", "bra"}
+            or any(
+                bases[target["target"]] != target["version"]
+                for target in targets
+            )
+        ):
+            raise HTTPException(
+                409,
+                "Базовые версии или состав шлюзов изменились"
+            )
+        # Создание отдельного задания для каждого шлюза.
+        for target in targets:
+            name = target["target"]
+            jid = enqueue(
+                db,
+                name,
+                "policy",
+                {
+                    "version": pid,
+                    "digest": item["digest"],
+                    "spec": item["spec"],
+                    "target": name
+                }
+            )
+            # Регистрация ожидаемого подтверждения применения версии конкретным исполнителем.
+            db.execute("""
+                INSERT INTO policy_receipts (
+                    version,
+                    target,
+                    job_id
+                )
+                VALUES (%s, %s, %s)
+            """, (pid, name, jid))
+        # Перевод политики в состояние исполнения.
+        db.execute("""
+            UPDATE policy_versions
+            SET state='applying'
+            WHERE id=%s
+        """, (pid,))
+        # Регистрация инициирования применения политики в журнале аудита.
+        audit(
+            db,
+            actor["username"],
+            "policy.apply",
+            pid
+        )
+        return {"state": "applying"}

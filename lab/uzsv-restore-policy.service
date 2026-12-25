@@ -1,0 +1,24 @@
+# Служба восстановления последней примененной версии межплощадочной сетевой политики АС УЗСВ.
+
+[Unit]
+Description=Restore AS UZSV Site-to-Site policy
+
+# Восстановление выполняется после загрузки базовой конфигурации межсетевого экрана.
+After=nftables.service
+Requires=nftables.service
+
+# При загрузке системы восстановление политики выполняется до запуска служб Site-to-Site OpenVPN.
+Before=openvpn-server@s2s.service openvpn-client@s2s.service
+
+[Service]
+
+# Однократное выполнение операции восстановления.
+Type=oneshot
+
+# Запуск скрипта восстановления сетевой политики.
+ExecStart=/usr/local/sbin/uzsv-restore-policy
+
+[Install]
+
+# Автоматическое выполнение при загрузке системы.
+WantedBy=multi-user.target
