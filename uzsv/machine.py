@@ -7,9 +7,15 @@ import os
 from cryptography import x509
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
-from uzsv.db import audit, connect, one
-from uzsv.pki import certificate_result, parse_csr
+from uzsv.db import audit, connect, one, rows
+from uzsv.pki import certificate_result, parse_csr, verify_crl
 from uzsv.monitor import Sample, save_sample
+from uzsv.jobs import enqueue
+from uzsv.revoke import revoke_request
+from uzsv.admission import (
+    lock_admission,
+    queue_binding
+)
 
 # Отдельный маршрутизатор для взаимодействия серверной части системы с исполнительными узлами.
 router = APIRouter(prefix="/machine")
@@ -75,9 +81,19 @@ def lease_job(request: Request):
                 state='queued'
                 OR state='leased' AND lease_until<=now()
             )
-            ORDER BY
-                CASE WHEN kind LIKE 'revoke%%' THEN 0 ELSE 1 END,
-                created_at
+            AND (
+                kind NOT IN ('bind', 'issue')
+                OR EXISTS (
+                    SELECT 1
+                    FROM access_requests r
+                    WHERE r.id=jobs.request_id
+                     AND r.status=CASE kind
+                         WHEN 'bind' THEN 'applying'
+                         ELSE 'issuing'
+                     END
+                )
+            )
+            ORDER BY CASE WHEN kind LIKE 'revoke%%' THEN 0 ELSE 1 END, created_at
             LIMIT 1
             FOR UPDATE SKIP LOCKED
         """, (target,))
@@ -122,13 +138,11 @@ def accept_issue(db, job, result):
         raise ValueError(
             "Удостоверение не соответствует заданию"
         )
-    # Получение заявки с блокировкой строки на время выполнения транзакции.
-    row = one(db, """
-        SELECT status,expires_at
-        FROM access_requests
-        WHERE id=%s
-        FOR UPDATE
-    """, (job["request_id"],))
+    # Получение заявки с тем же порядком блокировок, что и при первоначальном предоставлении доступа.
+    row, owner = lock_admission(
+        db,
+        job["request_id"]
+    )
     # Запрет превышения согласованного срока доступа.
     if cert.not_valid_after_utc > row["expires_at"]:
         raise ValueError("Превышен срок назначения")
@@ -155,16 +169,113 @@ def accept_issue(db, job, result):
         SET status='issued'
         WHERE id=%s
     """, (job["request_id"],))
+    # Обновление локального представления состояния заявки после записи выпущенного сертификата.
+    row["status"] = "issued"
+    # Для заданий нового формата инициатор применения допуска сохраняется при их создании.
+    apply_by = job["body"].get("apply_by")
+    # Старые задания без этого параметра завершаются выпуском сертификата согласно прежней логике.
+    if apply_by is None:
+        return
+    # Повторная проверка полномочий инициатора автоматического применения допуска.
+    actor = one(
+        db,
+        """
+        SELECT id, username, role
+        FROM users
+        WHERE id=%s
+          AND role='net'
+          AND active
+        """,
+        (apply_by,)
+    )
+    try:
+        if not actor:
+            raise HTTPException(
+                409,
+                "Инициатор допуска недоступен"
+            )
+        # Автоматическая постановка задания шлюзу после подтвержденного выпуска сертификата.
+        queue_binding(
+            db,
+            row,
+            owner,
+            actor
+        )
+    except HTTPException:
+        # Выпущенный сертификат сохраняется, но сетевой допуск не предоставляется, если условия его применения изменились.
+        # Администратор может повторить применение после устранения причины отказа.
+        audit(
+            db,
+            "system",
+            "request.apply.deferred",
+            job["request_id"],
+            "deferred"
+        )
 
-# Выбор обработчика результата в зависимости от типа выполненного задания.
-# Обработка подтвержденного результата выполнения задания.
+# Проверка результатов выполнения заданий машинными агентами.
 def accept_result(db, job, result):
+    # Обработка результата отзыва сертификата на УЦ.
+    if job["kind"] == "revoke-ca":
+        pem = result["crl"]
+        # Проверка подлинности и сохранение новой версии CRL.
+        crl, number = store_crl(db, pem)
+        # Подтверждение наличия отозванного сертификата в CRL.
+        if crl.get_revoked_certificate_by_serial_number(
+            int(job["body"]["serial"])
+        ) is None:
+            raise ValueError(
+                "В CRL отсутствует отзываемый serial"
+            )
+        # Создание задания шлюзу на завершение отзыва.
+        enqueue(
+            db,
+            "hq",
+            "revoke-gw",
+            dict(
+                job["body"],
+                crl=pem,
+                number=number
+            ),
+            job["request_id"]
+        )
+    # Обработка подтверждения завершения отзыва на шлюзе.
+    if job["kind"] == "revoke-gw":
+        if (
+            result.get("serial") != job["body"]["serial"]
+            or result.get("closed") is not True
+        ):
+            raise ValueError(
+                "Отзыв не подтвержден"
+            )
+        # Регистрация времени завершения отзыва сертификата.
+        db.execute(
+            """
+            UPDATE certificates
+            SET revoked_at=now()
+            WHERE request_id=%s
+            """,
+            (job["request_id"],)
+        )
+        # Перевод заявки в окончательное состояние отзыва.
+        db.execute(
+            """
+            UPDATE access_requests
+            SET status='revoked'
+            WHERE id=%s
+            """,
+            (job["request_id"],)
+        )
+    # Проверка подтверждения установки актуальной версии CRL.
+    if job["kind"] == "refresh-crl":
+        if result.get("number", -1) < job["body"]["number"]:
+            raise ValueError(
+                "CRL не подтвержден"
+            )
     # Обработка результата выпуска сертификата.
     if job["kind"] == "issue":
         accept_issue(db, job, result)
-    # Обработка результата применения сетевого допуска.
+    # Обработка результата привязки VPN-допуска на шлюзе.
     if job["kind"] == "bind":
-        # Проверка подтверждения установки допуска и соответствия серийного номера сертификата.
         if (
             not result.get("bound")
             or result.get("serial") != job["body"]["serial"]
@@ -172,15 +283,16 @@ def accept_result(db, job, result):
             raise ValueError(
                 "Привязка не подтверждена"
             )
-        # Перевод заявки в активное состояние допускается только после подтверждения исполнительным узлом
-        # и при действующем сроке доступа.
-        db.execute("""
+        db.execute(
+            """
             UPDATE access_requests
             SET status='active'
             WHERE id=%s
-                AND status='applying'
-                AND expires_at>now()
-        """, (job["request_id"],))
+              AND status='applying'
+              AND expires_at>now()
+            """,
+            (job["request_id"],)
+        )
 
 # Прием результата выполнения задания от аутентифицированного исполнительного узла.
 @router.post("/jobs/{jid}/result")
@@ -220,6 +332,41 @@ def finish_job(jid: UUID, body: JobResult, request: Request):
                     422,
                     "Некорректный результат агента"
                 ) from exc
+        # Обработка явно подтвержденной неуспешной операции исполнителя.
+        if not body.ok:
+            if job["kind"] == "issue":
+                # Неуспешный выпуск освобождает резервирование VPN-адреса.
+                db.execute(
+                    """
+                    UPDATE access_requests
+                    SET status='failed'
+                    WHERE id=%s
+                      AND status='issuing'
+                    """,
+                    (job["request_id"],)
+                )
+            elif job["kind"] == "bind":
+                # При ошибке шлюза возможна частичная установка допуска.
+                # Из-за чего вместо простого освобождения адреса инициируется контролируемый отзыв.
+                current = one(
+                    db,
+                    """
+                    SELECT status
+                    FROM access_requests
+                    WHERE id=%s
+                    FOR UPDATE
+                    """,
+                    (job["request_id"],)
+                )
+                if (
+                    current
+                    and current["status"] == "applying"
+                ):
+                    revoke_request(
+                        db,
+                        job["request_id"],
+                        "system"
+                    )
         # Фиксация итогового состояния задания.
         state = "done" if body.ok else "error"
         db.execute("""
@@ -266,3 +413,129 @@ def observe(tunnel: str, body: Sample, request: Request):
             body
         )
     return {"received": True}
+
+# Модель запроса на обновление списка отзыва сертификатов.
+class CRLBody(BaseModel):
+    crl: str = Field(
+        min_length=80,
+        max_length=65536
+    )
+
+# Проверка и сохранение актуальной версии CRL.
+def store_crl(db, pem):
+    # Транзакционная блокировка исключает параллельное изменение последовательности версий CRL.
+    db.execute(
+        "SELECT pg_advisory_xact_lock(64031)"
+    )
+    # Получение последней сохраненной версии.
+    previous = one(
+        db,
+        """
+        SELECT number, pem
+        FROM crl_store
+        ORDER BY number DESC
+        LIMIT 1
+        """
+    )
+    # Определение минимального допустимого номера CRL.
+    floor = previous["number"] if previous else 0
+    # Определение пути к доверенному сертификату УЦ.
+    ca_path = Path(
+        os.getenv("UZSV_PKI_DIR", "/etc/uzsv")
+    ) / "c2s-ca.crt"
+    # Проверка издателя, подписи, срока действия и порядкового номера списка отзыва.
+    crl, number = verify_crl(
+        pem,
+        ca_path,
+        floor
+    )
+    # Запрет использования одного номера версии для различающегося содержимого CRL.
+    if (
+        previous
+        and number == floor
+        and previous["pem"] != pem
+    ):
+        raise ValueError(
+            "Повтор номера с другим содержимым"
+        )
+    # Сохранение проверенной версии CRL.
+    db.execute(
+        """
+        INSERT INTO crl_store
+        VALUES (%s, %s, %s)
+        ON CONFLICT DO NOTHING
+        """,
+        (
+            number,
+            pem,
+            crl.next_update_utc
+        )
+    )
+    return crl, number
+
+# Прием актуального списка отзыва от удостоверяющего центра.
+@router.post("/crl")
+def refresh_crl(body: CRLBody, request: Request):
+    # Обновление доступно только машинной идентичности УЦ.
+    node(request, {"ca"})
+    with connect() as db:
+        try:
+            _, number = store_crl(
+                db,
+                body.crl
+            )
+        except (
+            ValueError,
+            OSError,
+            x509.ExtensionNotFound
+        ) as exc:
+            raise HTTPException(
+                422,
+                "CRL не принят"
+            ) from exc
+        # Проверка наличия задания на установку данной версии.
+        old = one(
+            db,
+            """
+            SELECT id
+            FROM jobs
+            WHERE kind='refresh-crl'
+              AND body->>'number'=%s
+            """,
+            (str(number),)
+        )
+        # Формирование задания шлюзу при отсутствии дубликата.
+        if not old:
+            enqueue(
+                db,
+                "hq",
+                "refresh-crl",
+                {
+                    "crl": body.crl,
+                    "number": number
+                }
+            )
+        # Поиск заявок с истекшим сроком действия.
+        for row in rows(
+            db,
+            """
+            SELECT id
+            FROM access_requests
+            WHERE expires_at<=now()
+              AND status NOT IN (
+                  'revoking',
+                  'revoked',
+                  'failed'
+              )
+            ORDER BY id
+            """
+        ):
+            # Автоматическое инициирование отзыва допуска.
+            revoke_request(
+                db,
+                row["id"],
+                "timer-ca"
+            )
+        return {
+            "number": number
+        }

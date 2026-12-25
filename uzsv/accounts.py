@@ -13,6 +13,7 @@ from pydantic import (
 )
 from uzsv.auth import hasher, identity, zone
 from uzsv.db import audit, connect, one, rows
+from uzsv.revoke import revoke_user
 
 router = APIRouter(prefix="/v1")
 
@@ -193,12 +194,16 @@ def edit_user(uid: int, body: AccountChange, request: Request):
             """,
             (body.display_name, body.active, uid),
         )
-        # Аннулирование действующих прикладных сеансов заблокированного пользователя в той же
-        # транзакции.
+        # При блокировке пользователя прекращаются его сеансы приложения и инициируется отзыв VPN-допусков.
         if not body.active:
             db.execute(
-                "DELETE FROM sessions WHERE user_id = %s",
-                (uid,),
+                "DELETE FROM sessions WHERE user_id=%s",
+                (uid,)
+            )
+            revoke_user(
+                db,
+                uid,
+                actor["username"]
             )
         # Регистрация изменения персональных данных.
         if current["display_name"] != body.display_name:
@@ -317,10 +322,21 @@ def membership(gid: int, body: Membership, request: Request):
                 ON CONFLICT DO NOTHING
             """, (gid, body.user_id))
         else:
-            db.execute("""
+            # Исключение пользователя из группы доступа.
+            db.execute(
+                """
                 DELETE FROM group_members
-                WHERE group_id = %s AND user_id = %s
-            """, (gid, body.user_id))
+                WHERE group_id=%s AND user_id=%s
+                """,
+                (gid, body.user_id)
+            )
+            # Исключение из группы преподавателей инициирует отзыв ранее предоставленных VPN-допусков.
+            if group["code"] == "teachers":
+                revoke_user(
+                    db,
+                    body.user_id,
+                    user["username"]
+                )
         audit(
             db, user["username"],
             "group.membership",

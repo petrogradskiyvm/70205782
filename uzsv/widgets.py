@@ -1,7 +1,7 @@
 # Универсальные компоненты графического интерфейса.
 # Реестры, личный кабинет и диалоговые формы ввода данных.
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -26,38 +26,173 @@ ROLE_NAMES = {
     "staff": "Обычный пользователь",
 }
 
-# Универсальная форма отображения реестров.
+# Универсальная адаптивная форма отображения реестров.
+# Используется для табличных форм всех ролей АС УЗСВ.
 class Grid(QDialog):
+    # Начальная ширина столбцов в зависимости от назначения отображаемых данных.
+    COLUMN_WIDTHS = {
+        "id": 55,
+        "request_id": 75,
+        "username": 145,
+        "display_name": 210,
+        "owner_name": 190,
+        "owner_id": 90,
+        "device_id": 90,
+        "device_tag": 120,
+        "tag": 120,
+        "role": 180,
+        "active": 120,
+        "managed": 115,
+        "has_csr": 100,
+        "code": 120,
+        "name": 210,
+        "label": 180,
+        "status": 145,
+        "state": 145,
+        "purpose": 300,
+        "owner_ref": 180,
+        "gateway": 190,
+        "site": 150,
+        "tunnel": 200,
+        "network": 150,
+        "transport": 150,
+        "management": 150,
+        "serial": 290,
+        "cn": 140,
+        "members": 100,
+        "peers": 90,
+        "expires_at": 150,
+        "not_after": 180,
+        "revoked_at": 180,
+        "received_at": 180,
+        "created_at": 180,
+        "completed_at": 180,
+        "at": 180
+    }
+
+    # Приоритет выбора столбца, который будет занимать оставшееся свободное пространство таблицы.
+    STRETCH_PRIORITY = (
+        "purpose",
+        "display_name",
+        "owner_name",
+        "description",
+        "details",
+        "message",
+        "name",
+        "label",
+        "serial",
+        "owner_ref",
+        "tunnel",
+        "gateway"
+    )
+
     def __init__(self, parent, title, client, path, columns):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(840, 410)
-        self.client, self.path, self.columns = client, path, columns
+        self.client = client
+        self.path = path
+        self.columns = columns
+        # Создание таблицы и формирование заголовков.
         self.table = QTableWidget(0, len(columns))
         self.table.setHorizontalHeaderLabels(
-            [display_header(key, label) for key, label in columns]
+            [
+                display_header(key, label)
+                for key, label in columns
+            ]
         )
-        # Настройка ручного изменения ширины и порядка столбцов.
+        # Определение столбца с адаптивной шириной.
+        keys = [key for key, _ in columns]
+        stretch_key = next(
+            (
+                key for key in self.STRETCH_PRIORITY
+                if key in keys
+            ),
+            keys[-1] if keys else None
+        )
+        # Определение ширины остальных столбцов.
+        fixed_width = sum(
+            self.COLUMN_WIDTHS.get(key, 150)
+            for key in keys
+            if key != stretch_key
+        )
+        stretch_width = self.COLUMN_WIDTHS.get(
+            stretch_key, 220
+        )
+        # Учет доступной области экрана при выборе начального и минимального размеров окна.
+        geometry = self.screen().availableGeometry()
+        available_width = max(
+            320, geometry.width() - 40
+        )
+        available_height = max(
+            300, geometry.height() - 60
+        )
+        preferred_width = max(
+            720,
+            fixed_width + stretch_width + 65
+        )
+        minimum_width = max(
+            480,
+            min(920, fixed_width + 150)
+        )
+        self.setMinimumWidth(
+            min(minimum_width, available_width)
+        )
+        self.resize(
+            min(preferred_width, available_width),
+            min(470, available_height)
+        )
+        # Настройка заголовков и размеров столбцов.
         header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         header.setSectionsMovable(True)
         header.setMinimumSectionSize(45)
         header.setDefaultSectionSize(150)
         header.setStretchLastSection(False)
-        self._columns_initialized = False
+        for index, key in enumerate(keys):
+            if key == stretch_key:
+                # Адаптивный столбец заполняет оставшуюся свободную ширину таблицы.
+                header.setSectionResizeMode(
+                    index,
+                    QHeaderView.ResizeMode.Stretch
+                )
+            else:
+                # Для остальных столбцов сохраняется возможность ручного изменения ширины.
+                header.setSectionResizeMode(
+                    index,
+                    QHeaderView.ResizeMode.Interactive
+                )
+                self.table.setColumnWidth(
+                    index,
+                    self.COLUMN_WIDTHS.get(key, 150)
+                )
+        # Разрешение переноса длинного текста.
+        self.table.setWordWrap(True)
+        # Запрет непосредственного изменения данных
+        # пользователем внутри таблицы.
         self.table.setEditTriggers(
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
+        # Выбор всей строки при нажатии на ячейку.
         self.table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
+        # Автоматический пересчет высоты строк после изменения ширины столбцов.
+        self._row_timer = QTimer(self)
+        self._row_timer.setSingleShot(True)
+        self._row_timer.timeout.connect(
+            self.table.resizeRowsToContents
+        )
+        header.sectionResized.connect(
+            lambda *_: self._row_timer.start(0)
+        )
+        # Строка состояния и панель действий.
         self.note = QLabel()
         self.note.setWordWrap(True)
         self.buttons = QHBoxLayout()
         self.add_action("Обновить", self.refresh)
         self.add_action("Закрыть", self.accept)
+        # Таблица занимает доступное пространство окна.
         layout = QVBoxLayout(self)
-        layout.addWidget(self.table)
+        layout.addWidget(self.table, 1)
         layout.addWidget(self.note)
         layout.addLayout(self.buttons)
 
@@ -78,46 +213,66 @@ class Grid(QDialog):
             self.note.setText(str(exc))
             return
         self.table.setRowCount(len(data))
+        # Заполнение таблицы полученными данными.
         for row, item in enumerate(data):
             for col, (key, _) in enumerate(self.columns):
                 value = display_value(key, item)
+                # Отображение названий ролей.
                 if key == "role":
                     value = ROLE_NAMES.get(
-                        value, "Неизвестная роль"
+                        value,
+                        "Неизвестная роль"
                     )
                 cell = QTableWidgetItem(
                     str(value if value is not None else "—")
                 )
-                cell.setTextAlignment(
-                    Qt.AlignmentFlag.AlignCenter
-                )
+                # Текстовые сведения выравниваются по левому краю для удобства чтения.
+                if key in {
+                    "username",
+                    "display_name",
+                    "owner_name",
+                    "purpose",
+                    "description",
+                    "details",
+                    "message",
+                    "name",
+                    "label"
+                }:
+                    cell.setTextAlignment(
+                        Qt.AlignmentFlag.AlignLeft
+                        | Qt.AlignmentFlag.AlignVCenter
+                    )
+
+                else:
+                    cell.setTextAlignment(
+                        Qt.AlignmentFlag.AlignCenter
+                    )
+
+                # Полное значение ячейки отображается во всплывающей подсказке при наведении.
+                cell.setToolTip(cell.text())
+                # Сохранение внутреннего идентификатора
+                # записи для административных операций.
                 cell.setData(
-                    Qt.ItemDataRole.UserRole, item.get("id")
+                    Qt.ItemDataRole.UserRole,
+                    item.get("id")
                 )
                 self.table.setItem(row, col, cell)
-
-        # Сохранение установленных размеров столбцов при повторном обновлении реестра.
-        # Определение начальной ширины столбцов по содержимому.
-        # При повторном обновлении сохраняются настройки пользователя.
-        if not self._columns_initialized:
-            self.table.resizeColumnsToContents()
-            for col, (key, _) in enumerate(self.columns):
-                if key == "id":
-                    # Компактное отображение числового идентификатора.
-                    self.table.setColumnWidth(col, 55)
-                else:
-                    # Минимальная начальная ширина для остальных столбцов.
-                    width = max(110, self.table.columnWidth(col))
-                    self.table.setColumnWidth(col, width)
-            self._columns_initialized = True
-        self.note.setText(f"Записей {len(data)}")
+        # Пересчет высоты строк без изменения выбранной пользователем ширины столбцов.
+        self.table.resizeRowsToContents()
+        self.note.setText(
+            f"Записей {len(data)}"
+        )
 
     # Получение идентификатора выбранной записи.
     def selected(self):
         item = self.table.currentItem()
         if item is None:
-            raise ClientError("Сначала выберите строку.")
+            raise ClientError(
+                "Сначала выберите строку."
+            )
         return item.data(Qt.ItemDataRole.UserRole)
+
+    # Открытие реестра с актуальными данными.
     def show_grid(self):
         self.refresh()
         return self.exec()

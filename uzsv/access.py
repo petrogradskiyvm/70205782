@@ -6,6 +6,12 @@ from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
 from uzsv.pki import parse_csr
 from uzsv.jobs import enqueue
+from uzsv.revoke import revoke_request
+from uzsv.admission import (
+    lock_admission,
+    validate_admission,
+    queue_binding
+)
 
 router = APIRouter(prefix="/v1")
 
@@ -182,10 +188,6 @@ def submit_csr(rid: int, body: CSRBody, request: Request):
         audit(db, user["username"], "request.csr", rid)
         return {"saved": True}
 
-# Модель реквизитов подтверждения доступа владельцем ресурса.
-class ApprovalBody(BaseModel):
-    owner_ref: str = Field(min_length=5, max_length=120)
-
 # Проверка существования заявки, ее текущего состояния и срока действия перед выполнением административной операции.
 # Блокировка строки исключает ее одновременное изменение другими транзакциями до завершения текущей операции.
 def require_status(db, rid, status):
@@ -203,163 +205,203 @@ def require_status(db, rid, status):
 
 # Согласование заявки администратором информационной безопасности.
 @router.post("/requests/{rid}/approve")
-def approve_request(rid: int, body: ApprovalBody, request: Request):
+def approve_request(rid: int, request: Request):
     with connect() as db:
-        # Проверка административных полномочий и состояния заявки.
-        actor = identity(db, request, {"sec"})
-        row = require_status(db, rid, "draft")
-        # Для согласования необходимы корректный CSR
-        # и действующее членство сотрудника в группе доступа.
-        if not row["csr"] or not teacher_member(db, row["owner_id"]):
-            raise HTTPException(
-                409, "Нужны CSR и действующее членство"
+        # Проверка административных полномочий.
+        actor = identity(
+            db,
+            request,
+            {"sec"}
+        )
+        # Проверка текущего состояния и срока заявки.
+        row = require_status(
+            db,
+            rid,
+            "draft"
+        )
+        # Проверка наличия принятого CSR и действующего членства в группе доступа.
+        if (
+            not row["csr"]
+            or not teacher_member(
+                db,
+                row["owner_id"]
             )
-        # Фиксация согласующего администратора,
-        # реквизитов подтверждения владельца ресурса
-        # и переход заявки в согласованное состояние.
-        db.execute("""
+        ):
+            raise HTTPException(
+                409,
+                "Нужны CSR и действующее членство"
+            )
+        # Фиксация согласующего администратора ИБ и переход заявки в согласованное состояние.
+        db.execute(
+            """
             UPDATE access_requests
             SET approved_by=%s,
-                owner_ref=%s,
                 status='approved'
             WHERE id=%s
-        """, (
-            actor["id"],
-            body.owner_ref.strip(),
-            rid
-        ))
-        # Регистрация события согласования заявки.
-        audit(db, actor["username"], "request.approve", rid)
-        return {"status": "approved"}
-
-# Передача согласованной заявки в очередь удостоверяющего центра.
-# Операция доступна только сетевому администратору.
-@router.post("/requests/{rid}/issue", status_code=202)
-def issue(rid: int, request: Request):
-    with connect() as db:
-        actor = identity(db, request, {"net"})
-        # Повторный запрос возвращает сведения
-        # о ранее созданном задании на выпуск сертификата.
-        known = one(db, """
-            SELECT id, state
-            FROM jobs
-            WHERE request_id=%s AND kind='issue'
-        """, (rid,))
-        if known:
-            return known
-        # Проверка состояния и срока действия согласованной заявки.
-        row = require_status(db, rid, "approved")
-        # Разделение полномочий согласующего и исполняющего субъектов.
-        # Дополнительная проверка членства сотрудника в группе доступа.
-        if (
-            row["approved_by"] == actor["id"]
-            or not teacher_member(db, row["owner_id"])
-        ):
-            raise HTTPException(
-                409, "Согласование и исполнение требуют разных субъектов"
+            """,
+            (
+                actor["id"],
+                rid
             )
-        # Подготовка параметров задания на выпуск сертификата.
-        # Имя субъекта определяется системой и связывается с заявкой.
-        body = {
-            "csr": row["csr"],
-            "cn": f"staff-{rid}",
-            "expires_at": row["expires_at"].isoformat()
-        }
-        # Постановка задания в очередь удостоверяющего центра.
-        job = enqueue(db, "ca", "issue", body, rid)
-        # Изменение состояния заявки после постановки задания.
-        db.execute("""
-            UPDATE access_requests
-            SET status='issuing'
-            WHERE id=%s
-        """, (rid,))
-        # Регистрация операции в журнале аудита.
-        audit(db, actor["username"], "request.issue", rid)
-        return {"id": job, "state": "queued"}
-
-# Постановка задания на предоставление сетевого допуска после успешного выпуска сертификата сотрудника.
-@router.post("/requests/{rid}/apply", status_code=202)
-def activate(rid: int, request: Request):
-    with connect() as db:
-        # Предоставление сетевого допуска разрешено исключительно сетевому администратору.
-        actor = identity(db, request, {"net"})
-
-        # Транзакционная блокировка предотвращает конкурентное назначение фиксированного VPN-адреса.
-        db.execute(
-            "SELECT pg_advisory_xact_lock(11010)"
         )
-        # Проверка наличия ранее созданного задания.
-        # Повторный запрос возвращает его идентификатор вместо создания дублирующей записи.
-        existing = one(db, """
-            SELECT id,state
-            FROM jobs
-            WHERE request_id=%s AND kind='bind'
-        """, (rid,))
-        if existing:
-            return existing
-        # Проверка состояния заявки и срока доступа.
-        row = require_status(db, rid, "issued")
-        # Проверка действующего членства сотрудника в группе доступа и разделения полномочий.
-        if (
-            not teacher_member(db, row["owner_id"])
-            or row["approved_by"] == actor["id"]
-        ):
-            raise HTTPException(
-                409,
-                "Основание допуска недействительно"
-            )
-        # Проверка доступности единственного фиксированного VPN-адреса учебного прототипа.
-        if one(db, """
-            SELECT id
-            FROM access_requests
-            WHERE status IN (
-                'applying',
-                'active',
-                'revoking'
-            )
-        """):
-            raise HTTPException(
-                409,
-                "Фиксированный адрес занят"
-            )
-        # Получение действительного и неотозванного сертификата сотрудника.
-        cert = one(db, """
-            SELECT cn,serial,pem
-            FROM certificates
-            WHERE request_id=%s
-                AND revoked_at IS NULL
-                AND not_after>now()
-        """, (rid,))
-        if not cert:
-            raise HTTPException(
-                409,
-                "Удостоверение недействительно"
-            )
-        # Создание задания на применение сетевого допуска для исполнительного узла головной площадки.
-        job = enqueue(
-            db,
-            "hq",
-            "bind",
-            dict(
-                cert,
-                expires_at=row["expires_at"].isoformat()
-            ),
-            rid
-        )
-        # Перевод заявки в состояние применения допуска.
-        db.execute("""
-            UPDATE access_requests
-            SET status='applying'
-            WHERE id=%s
-        """, (rid,))
-        # Регистрация административной операции в журнале аудита.
+        # Регистрация административного действия в журнале аудита.
         audit(
             db,
             actor["username"],
-            "request.apply",
+            "request.approve",
+            rid
+        )
+        return {
+            "status": "approved"
+        }
+
+# Запуск полной последовательности предоставления VPN-доступа по решению сетевого администратора.
+@router.post(
+    "/requests/{rid}/issue",
+    status_code=202,
+    include_in_schema=False
+)
+@router.post(
+    "/requests/{rid}/apply",
+    status_code=202
+)
+def activate(rid: int, request: Request):
+    with connect() as db:
+        # Проверка полномочий сетевого администратора.
+        actor = identity(
+            db,
+            request,
+            {"net"}
+        )
+        # Получение заявки с резервированием доступа к единственному VPN-адресу.
+        row, owner = lock_admission(
+            db,
+            rid
+        )
+        status = row["status"]
+        # Повторное нажатие не создает новые задания для уже выполняемой или завершенной операции.
+        if status in (
+            "issuing",
+            "applying",
+            "active"
+        ):
+            kind = (
+                "issue"
+                if status == "issuing"
+                else "bind"
+            )
+            existing = one(
+                db,
+                """
+                SELECT id, state
+                FROM jobs
+                WHERE request_id=%s
+                  AND kind=%s
+                """,
+                (rid, kind)
+            )
+            if (
+                existing
+                and existing["state"] not in (
+                    "error",
+                    "cancelled"
+                )
+            ):
+                return existing
+            raise HTTPException(
+                409,
+                "Требуется проверка состояния задания"
+            )
+        # Предоставление доступа возможно только для согласованной заявки либо заявки с ранее выпущенным сертификатом.
+        if status not in (
+            "approved",
+            "issued"
+        ):
+            raise HTTPException(
+                409,
+                "Недопустимое состояние заявки"
+            )
+        # Проверка всех условий предоставления доступа.
+        validate_admission(
+            db,
+            row,
+            owner,
+            actor
+        )
+        # Если сертификат был выпущен ранее, повторный выпуск не требуется.
+        if status == "issued":
+            return queue_binding(
+                db,
+                row,
+                owner,
+                actor
+            )
+        # Проверка наличия запроса на выпуск сертификата.
+        if not row["csr"]:
+            raise HTTPException(
+                409,
+                "CSR отсутствует"
+            )
+        # Формирование задания CA.
+        # Идентификатор инициатора сохраняется для последующего автоматического применения.
+        body = {
+            "csr": row["csr"],
+            "cn": f"staff-{rid}",
+            "expires_at": row["expires_at"].isoformat(),
+            "apply_by": actor["id"]
+        }
+        # Постановка задания удостоверяющему центру.
+        job = enqueue(
+            db,
+            "ca",
+            "issue",
+            body,
+            rid
+        )
+        # Резервирование VPN-адреса на этапе выпуска.
+        db.execute(
+            """
+            UPDATE access_requests
+            SET status='issuing'
+            WHERE id=%s
+            """,
+            (rid,)
+        )
+        # Регистрация начала административной операции.
+        audit(
+            db,
+            actor["username"],
+            "request.issue",
             rid
         )
         return {
             "id": job,
             "state": "queued"
         }
+
+# Инициирование отзыва ранее предоставленного допуска.
+# Сотрудник может отозвать собственный допуск, администратор ИБ — допуск любого пользователя.
+@router.post(
+    "/requests/{rid}/revoke",
+    status_code=202
+)
+def revoke(rid: int, request: Request):
+    with connect() as db:
+        # Проверка полномочий инициатора отзыва.
+        actor = identity(
+            db,
+            request,
+            {"staff", "sec"}
+        )
+        # Ограничение доступа сотрудника собственными заявками.
+        if actor["role"] == "staff":
+            owned(
+                db,
+                actor["id"],
+                rid
+            )
+        return revoke_request(
+            db,
+            rid,
+            actor["username"]
+        )

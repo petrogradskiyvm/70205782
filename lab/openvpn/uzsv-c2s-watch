@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+
+# Завершение работы при ошибках выполнения.
+set -euo pipefail
+
+# Передача фиксированного задания локальному исполнителю.
+echo '{"kind":"watch","body":{}}' | /usr/local/sbin/uzsv-act

@@ -1,0 +1,4 @@
+# Однократная проверка состояния допуска Client-to-Site.
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/uzsv-c2s-watch

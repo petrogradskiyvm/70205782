@@ -5,11 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import tempfile
 
 from cryptography import x509
-from uzsv.pki import certificate_result, checked_crl
+from uzsv.pki import certificate_result, checked_crl, verify_crl
 
 # Каталог конфигурации и ключевых материалов C2S.
 BASE = Path("/etc/openvpn/uzsv-c2s")
@@ -206,12 +207,207 @@ def bind(body):
         "bound": True
     }
 
+# Обмен командами с локальным интерфейсом управления OpenVPN.
+def management(command, stop):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(2)
+        sock.connect("/run/uzsv-c2s.sock")
+        with sock.makefile("rwb") as io:
+            io.write((command + "\n").encode("ascii"))
+            io.flush()
+            lines = []
+            for _ in range(500):
+                line = io.readline().decode(
+                    "ascii", "replace"
+                ).strip()
+                if not line:
+                    break
+                lines.append(line)
+                if stop(line):
+                    return lines
+    raise RuntimeError(
+        "Команда управления не получила завершающий ответ"
+    )
+
+# Принудительное завершение VPN-сеанса по имени субъекта сертификата.
+def kill_peer(cn):
+    # Проверка допустимого формата имени субъекта.
+    if not re.fullmatch(r"staff-[1-9][0-9]{0,8}", cn):
+        raise ValueError("Недопустимый идентификатор сеанса")
+    # При отсутствии сокета служба C2S останавливается целиком.
+    if not Path("/run/uzsv-c2s.sock").exists():
+        run(
+            "/usr/bin/systemctl",
+            "stop",
+            "openvpn-server@c2s"
+        )
+        return
+    # После команды kill отсутствие сеанса проверяется по свежему статусу.
+    management(
+        "kill " + cn,
+        lambda line: line.startswith(("SUCCESS:", "ERROR:"))
+    )
+    after = management(
+        "status 3",
+        lambda line: line == "END"
+    )
+    # Наличие сотрудника среди действующих подключений означает, что завершение его VPN-сеанса не подтверждено.
+    if any(
+        line.startswith("CLIENT_LIST\t" + cn + "\t")
+        for line in after
+    ):
+        raise RuntimeError("Остался действующий сеанс")
+
+# Установка проверенной версии CRL на VPN-шлюзе.
+def install_crl(body):
+    # Проверка издателя, подписи, срока действия и номера версии CRL.
+    crl, number = verify_crl(
+        body["crl"],
+        BASE / "ca.crt",
+        floor()
+    )
+    # Номер подписанного списка должен соответствовать номеру задания.
+    if number != body["number"]:
+        raise ValueError("Неверная версия CRL")
+    old = BASE / "crl.pem"
+    # Нельзя повторно использовать номер версии с другим содержимым.
+    if (
+        number == floor()
+        and old.exists()
+        and old.read_text() != body["crl"]
+    ):
+        raise ValueError("Повтор номера с другим содержимым")
+    # CRL и номер версии записываются через существующую функцию atom.
+    atom(old, body["crl"], 0o644)
+    atom(BASE / "crl.number", str(number))
+    return crl
+
+# Отзыв сертификата, закрытие допуска и завершение VPN-сеанса.
+def apply_revoke(body):
+    cn = body["cn"]
+    serial = body["serial"]
+    # Проверка допустимого идентификатора сотрудника.
+    if not re.fullmatch(r"staff-[1-9][0-9]{0,8}", cn):
+        raise ValueError("Недопустимый идентификатор сеанса")
+    # Получение текущего локального допуска.
+    member = current()
+    # Проверка полученного списка отозванных сертификатов.
+    crl, number = verify_crl(
+        body["crl"],
+        BASE / "ca.crt"
+    )
+    if number != body["number"]:
+        raise ValueError("Неверная версия CRL")
+    # Подтверждение наличия отзываемого сертификата в CRL.
+    if crl.get_revoked_certificate_by_serial_number(
+        int(serial)
+    ) is None:
+        raise ValueError(
+            "В CRL отсутствует серийный номер сертификата"
+        )
+    # Закрывается только допуск, соответствующий отзываемому сертификату.
+    matched = (
+        member is not None
+        and member["serial"] == serial
+    )
+    if matched:
+        if member["cn"] != cn:
+            raise ValueError(
+                "Имя субъекта не соответствует допуску"
+            )
+        close_access()
+        (BASE / "ccd" / cn).unlink(missing_ok=True)
+    # Устаревший список не может заменить более новую версию CRL.
+    if number >= floor():
+        install_crl(body)
+
+    else:
+        actual, _ = checked_crl(
+            BASE / "crl.pem",
+            BASE / "ca.crt",
+            floor()
+        )
+
+        if actual.get_revoked_certificate_by_serial_number(
+            int(serial)
+        ) is None:
+            raise ValueError(
+                "Новый список обязан сохранять отзыв"
+            )
+    # Принудительное завершение VPN-сеанса.
+    kill_peer(cn)
+    # Реквизиты локального допуска удаляются после подтверждения разрыва.
+    if matched:
+        (BASE / "binding.json").unlink(missing_ok=True)
+    # Подтверждение успешного выполнения задания на отзыв.
+    return {
+        "serial": serial,
+        "closed": True,
+        "number": floor()
+    }
+
+# Периодический контроль CRL и срока действия локального допуска.
+def watch():
+    # Проверка актуальности доверенного списка отзыва.
+    try:
+        crl, _ = checked_crl(
+            BASE / "crl.pem",
+            BASE / "ca.crt",
+            floor()
+        )
+    except (OSError, ValueError, x509.ExtensionNotFound):
+        # При недействительном CRL закрывается контур Client-to-Site.
+        close_access()
+        run(
+            "/usr/bin/systemctl",
+            "stop",
+            "openvpn-server@c2s"
+        )
+        return {"isolated": True}
+    # Получение текущего локального допуска.
+    member = current()
+    if member and (
+        datetime.fromisoformat(member["expires_at"])
+        <= datetime.now(timezone.utc)
+        or crl.get_revoked_certificate_by_serial_number(
+            int(member["serial"])
+        ) is not None
+    ):
+        # Закрытие сетевого допуска при истечении срока или отзыве сертификата.
+        close_access()
+        (BASE / "ccd" / member["cn"]).unlink(
+            missing_ok=True
+        )
+        kill_peer(member["cn"])
+        (BASE / "binding.json").unlink(
+            missing_ok=True
+        )
+    return {"isolated": False}
+
 # Выбор разрешенной привилегированной операции.
 def execute(task):
-
-    # На текущем этапе поддерживается только установка сетевого допуска.
+    # Предоставление сетевого допуска.
     if task["kind"] == "bind":
         return bind(task["body"])
+    # Отзыв сертификата и прекращение действующего VPN-сеанса.
+    if task["kind"] == "revoke-gw":
+        return apply_revoke(task["body"])
+    # Обновление списка отозванных сертификатов.
+    if task["kind"] == "refresh-crl":
+        body = task["body"]
+        if body["number"] >= floor():
+            install_crl(body)
+        else:
+            # Перед подтверждением проверяется актуальная локальная версия.
+            checked_crl(
+                BASE / "crl.pem",
+                BASE / "ca.crt",
+                floor()
+            )
+        return {"number": floor()}
+    # Периодическая проверка действительности допуска.
+    if task["kind"] == "watch":
+        return watch()
     # Произвольные и неизвестные операции запрещены.
     raise ValueError("Операция не разрешена")
 

@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import os
 from fastapi import APIRouter, HTTPException, Request
+from cryptography import x509
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
 from uzsv.pki import verify_crl
@@ -80,16 +81,38 @@ def profile(rid: int, request: Request):
         )
         ca_path = directory / "c2s-ca.crt"
         crl_path = directory / "c2s-crl.pem"
-        # Получение сертификата УЦ и проверка списка отзыва.
+        # Получение последней версии CRL из базы данных.
+        latest = one(db, """
+            SELECT number, pem
+            FROM crl_store
+            ORDER BY number DESC
+            LIMIT 1
+        """)
+
+        # Получение сертификата УЦ и проверка актуальности списка отзыва.
         try:
             ca_pem = ca_path.read_text(encoding="ascii")
-            crl_pem = crl_path.read_text(encoding="ascii")
-            verify_crl(crl_pem, ca_path)
-        except (ValueError, OSError) as exc:
+            # Начальный файл CRL используется только при отсутствии записей в БД.
+            if latest is not None:
+                crl_pem = latest["pem"]
+                minimum = latest["number"]
+            else:
+                crl_pem = crl_path.read_text(encoding="ascii")
+                minimum = 0
+            crl, number = verify_crl(crl_pem, ca_path, minimum)
+            # Номер подписанного CRL должен соответствовать записи в БД.
+            if latest is not None and number != latest["number"]:
+                raise ValueError("Номер CRL не соответствует записи в БД")
+        except (ValueError, OSError, x509.ExtensionNotFound) as exc:
             raise HTTPException(
                 503,
                 "Материалы доверия недоступны или устарели"
             ) from exc
+        # Запрет выдачи профиля при наличии сертификата в актуальном CRL.
+        if crl.get_revoked_certificate_by_serial_number(
+                int(cert["serial"])
+        ) is not None:
+            raise HTTPException(403, "Сертификат отозван")
         # Вычисление контрольной суммы конфигурации.
         digest = sha256(
             TEMPLATE.encode("ascii")
