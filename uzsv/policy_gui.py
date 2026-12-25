@@ -84,11 +84,11 @@ class PolicyGrid(EditGrid):
             # Отображение разрешения или запрета HTTPS.
             permitted = permitted_cell.text().casefold()
             if permitted == "true":
-                permitted_cell.setText("Разрешён")
+                permitted_cell.setText("Разрешен")
             elif permitted == "false":
-                permitted_cell.setText("Запрещён")
+                permitted_cell.setText("Запрещен")
             else:
-                permitted_cell.setText("Не определён")
+                permitted_cell.setText("Не определен")
             permitted_cell.setToolTip(
                 permitted_cell.text()
             )
@@ -232,6 +232,66 @@ def apply_policy(form, client):
     except (ClientError, ValueError) as exc:
         form.note.setText(str(exc))
 
+# Создание черновика отката межплощадочной сетевой политики.
+# Пользователь выбирает ранее примененную версию из списка.
+# История сетевой политики при этом сохраняется.
+def rollback_policy(form, client):
+    try:
+        # Получение актуального реестра версий политики.
+        policies = client.call(
+            "GET",
+            "/v1/policies"
+        )
+        # Нулевая версия соответствует исходной разрешающей политике учебного стенда.
+        choices = {
+            "Версия 0 — исходная политика "
+            "(HTTPS разрешен)": 0
+        }
+        # В список включаются только ранее успешно примененные версии политики.
+        for item in policies:
+            if item["state"] != "applied":
+                continue
+            permitted = str(
+                item["permitted"]
+            ).casefold()
+            if permitted == "true":
+                access = "HTTPS разрешен"
+            elif permitted == "false":
+                access = "HTTPS запрещен"
+            else:
+                continue
+            label = (
+                f"Версия {item['id']} — {access}"
+            )
+            choices[label] = item["id"]
+        # Выбор версии без ручного ввода идентификатора.
+        selected, accepted = QInputDialog.getItem(
+            form,
+            "Создать черновик отката",
+            (
+                "Выберите ранее примененную "
+                "сетевую политику:"
+            ),
+            list(choices),
+            0,
+            False
+        )
+        if not accepted:
+            return
+        # Создание новой версии на основании параметров выбранной сетевой политики.
+        result = client.call(
+            "POST",
+            f"/v1/policies/rollback/{choices[selected]}"
+        )
+        form.refresh()
+        # Информирование о необходимости согласования.
+        form.note.setText(
+            f"Создан черновик версии № {result['id']}. "
+            "Требуется согласование администратором ИБ."
+        )
+    except (ClientError, ValueError) as exc:
+        form.note.setText(str(exc))
+
 # Открытие реестра версий сетевой политики с учетом административной роли пользователя.
 def policies_gui(parent, client, role):
     form = PolicyGrid(
@@ -251,10 +311,167 @@ def policies_gui(parent, client, role):
             "Применить версию",
             lambda: apply_policy(form, client)
         )
+        # Создание черновика контролируемого отката.
+        form.add_action(
+            "Черновик отката",
+            lambda: rollback_policy(form, client)
+        )
     # Администратор ИБ согласовывает созданные версии.
     if role == "sec":
         form.add_action(
             "Согласовать",
             lambda: approve_policy(form, client)
+        )
+    return form.show_grid()
+
+# Наименования исполнительных узлов.
+JOB_TARGETS = {
+    "hq": "HQ-GW",
+    "bra": "BRA-GW",
+    "ca": "Удостоверяющий центр"
+}
+
+# Обозначения типов заданий.
+JOB_KINDS = {
+    "issue": "Выпуск сертификата",
+    "bind": "Применение допуска",
+    "rebind": "Сверка допуска",
+    "revoke-ca": "Отзыв сертификата",
+    "revoke-gw": "Прекращение VPN-доступа",
+    "refresh-crl": "Обновление CRL",
+    "policy": "Применение сетевой политики"
+}
+
+# Обозначения состояний заданий.
+JOB_STATES = {
+    "queued": "Ожидает исполнения",
+    "leased": "Выполняется",
+    "done": "Выполнено",
+    "error": "Ошибка исполнения",
+    "cancelled": "Отменено"
+}
+
+# Столбцы реестра заданий исполнительным узлам.
+JOB_COLUMNS = (
+    ("id", "ID задания"),
+    ("target", "Исполнитель"),
+    ("kind", "Операция"),
+    ("state", "Состояние"),
+    ("attempts", "Попытки"),
+    ("request_id", "Заявка"),
+    ("lease_until", "Аренда до")
+)
+
+# Адаптивный реестр заданий исполнительным узлам.
+class JobGrid(EditGrid):
+    # Начальные размеры столбцов реестра.
+    COLUMN_WIDTHS = {
+        **EditGrid.COLUMN_WIDTHS,
+        "id": 290,
+        "target": 145,
+        "kind": 210,
+        "state": 150,
+        "attempts": 80,
+        "request_id": 85,
+        "lease_until": 180
+    }
+    # Столбец идентификатора задания занимает оставшееся свободное пространство таблицы.
+    STRETCH_PRIORITY = (
+        "id",
+        *EditGrid.STRETCH_PRIORITY
+    )
+    # Получение и отображение актуальных заданий.
+    def refresh(self):
+        super().refresh()
+        indexes = {
+            key: index
+            for index, (key, _) in enumerate(self.columns)
+        }
+        # Преобразование технических обозначений API.
+        mappings = {
+            "target": JOB_TARGETS,
+            "kind": JOB_KINDS,
+            "state": JOB_STATES
+        }
+        for row in range(self.table.rowCount()):
+            for key, mapping in mappings.items():
+                cell = self.table.item(
+                    row,
+                    indexes[key]
+                )
+                value = cell.text()
+                # Сохранение технического значения для проверки административных операций.
+                cell.setData(
+                    int(Qt.ItemDataRole.UserRole) + 1,
+                    value
+                )
+                # Отображение понятного пользователю значения.
+                cell.setText(
+                    mapping.get(value, value)
+                )
+                cell.setToolTip(
+                    cell.text()
+                )
+        # Пересчет высоты строк после преобразования текста.
+        self.table.resizeRowsToContents()
+
+    # Получение идентификатора ошибочного задания политики.
+    def selected_retry_job(self):
+        jid = self.selected()
+        row = self.table.currentRow()
+        indexes = {
+            key: index
+            for index, (key, _) in enumerate(self.columns)
+        }
+        state = self.table.item(
+            row,
+            indexes["state"]
+        ).data(
+            int(Qt.ItemDataRole.UserRole) + 1
+        )
+        kind = self.table.item(
+            row,
+            indexes["kind"]
+        ).data(
+            int(Qt.ItemDataRole.UserRole) + 1
+        )
+        # Контролируемый повтор предусмотрен только для ошибочных заданий сетевой политики.
+        if kind != "policy" or state != "error":
+            raise ClientError(
+                "Выберите задание сетевой политики, "
+                "завершившееся ошибкой."
+            )
+        return jid
+
+# Повторное выполнение ошибочного задания политики.
+def retry_job(form, client):
+    try:
+        jid = form.selected_retry_job()
+        # Возвращение существующего задания в очередь.
+        client.call(
+            "POST",
+            f"/v1/jobs/{jid}/retry"
+        )
+        form.refresh()
+        form.note.setText(
+            "Задание повторно поставлено в очередь."
+        )
+    except (ClientError, ValueError) as exc:
+        form.note.setText(str(exc))
+
+# Открытие реестра заданий исполнительным узлам.
+def jobs_gui(parent, client, role):
+    form = JobGrid(
+        parent,
+        "Задания исполнительным узлам",
+        client,
+        "/v1/jobs",
+        JOB_COLUMNS
+    )
+    # Повтор ошибочного задания доступен только сетевому администратору.
+    if role == "net":
+        form.add_action(
+            "Повторить ошибочное",
+            lambda: retry_job(form, client)
         )
     return form.show_grid()

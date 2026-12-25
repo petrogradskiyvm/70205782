@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
+from psycopg.types.json import Jsonb
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
 from uzsv.pki import parse_csr
@@ -405,3 +406,101 @@ def revoke(rid: int, request: Request):
             rid,
             actor["username"]
         )
+
+# Повторная сверка существующего активного VPN-допуска.
+# Операция доступна только сетевому администратору.
+# Новый сертификат при выполнении сверки не создается.
+@router.post(
+    "/requests/{rid}/reconcile",
+    status_code=202
+)
+def reconcile_access(rid: int, request: Request):
+    with connect() as db:
+        actor = identity(db, request, {"net"})
+        # Получение заявки и учетной записи сотрудника с использованием существующего механизма блокировок.
+        row, owner = lock_admission(
+            db,
+            rid
+        )
+        # Сверка допуска возможна только для активной заявки.
+        if row["status"] != "active":
+            raise HTTPException(
+                409,
+                "Допуск не активен"
+            )
+        # Повторная проверка срока, учетной записи, членства в группе, устройства и полномочий.
+        validate_admission(
+            db,
+            row,
+            owner,
+            actor
+        )
+        # Получение действительного и неотозванного сертификата.
+        cert = one(db, """
+            SELECT cn, serial, pem
+            FROM certificates
+            WHERE request_id=%s
+              AND revoked_at IS NULL
+              AND not_after>now()
+        """, (rid,))
+        if not cert:
+            raise HTTPException(
+                409,
+                "Действительный сертификат отсутствует"
+            )
+        # Проверка ранее сформированного задания сверки.
+        existing = one(db, """
+            SELECT id, state
+            FROM jobs
+            WHERE request_id=%s
+              AND kind='rebind'
+            FOR UPDATE
+        """, (rid,))
+        # Повторное обращение во время выполнения задания не приводит к созданию дублирующей записи.
+        if (
+            existing
+            and existing["state"] in ("queued", "leased")
+        ):
+            return existing
+        # Формирование параметров задания на основании существующего сертификата и срока доступа.
+        body = dict(
+            cert,
+            expires_at=row["expires_at"].isoformat()
+        )
+        if existing:
+            # Возврат существующего задания в очередь.
+            # Идентификатор и количество попыток сохраняются.
+            db.execute("""
+                UPDATE jobs
+                SET body=%s,
+                    state='queued',
+                    lease_until=NULL,
+                    result=NULL
+                WHERE id=%s
+            """, (
+                Jsonb(body),
+                existing["id"]
+            ))
+
+            jid = existing["id"]
+
+        else:
+            # Формирование первого задания сверки для соответствующей заявки.
+            jid = enqueue(
+                db,
+                "hq",
+                "rebind",
+                body,
+                rid
+            )
+        # Регистрация операции в журнале аудита.
+        audit(
+            db,
+            actor["username"],
+            "request.reconcile",
+            rid
+        )
+        return {
+            "id": jid,
+            "state": "queued"
+        }

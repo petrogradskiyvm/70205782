@@ -82,6 +82,33 @@ def lease_job(request: Request):
                 OR state='leased' AND lease_until<=now()
             )
             AND (
+                kind <> 'rebind'
+                OR EXISTS (
+                    SELECT 1
+                    FROM access_requests r
+                    JOIN users u ON u.id=r.owner_id
+                    JOIN devices d ON d.id=r.device_id
+                    JOIN certificates c ON c.request_id=r.id
+                    WHERE r.id=jobs.request_id
+                      AND r.status='active'
+                      AND r.expires_at>now()
+                      AND u.active
+                      AND u.role='staff'
+                      AND d.managed
+                      AND d.owner_id=u.id
+                      AND c.revoked_at IS NULL
+                      AND c.not_after>now()
+                      AND c.serial=jobs.body->>'serial'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM group_members m
+                          JOIN groups g ON g.id=m.group_id
+                          WHERE m.user_id=u.id
+                            AND g.code='teachers'
+                      )
+                )
+            )
+            AND (
                 kind NOT IN ('bind', 'issue')
                 OR EXISTS (
                     SELECT 1
@@ -278,6 +305,20 @@ def accept_result(db, job, result):
     # Обработка результата выпуска сертификата.
     if job["kind"] == "issue":
         accept_issue(db, job, result)
+    # Обработка результата повторной сверки существующего активного VPN-допуска.
+    # Операция не изменяет состояние заявки и не предоставляет новый сертификат.
+    if job["kind"] == "rebind":
+        if (
+            result.get("bound") is not True
+            or result.get("serial")
+            != job["body"]["serial"]
+        ):
+            raise ValueError(
+                "Сверка активного допуска не подтверждена"
+            )
+
+        return
+
     # Обработка результата привязки VPN-допуска на шлюзе.
     if job["kind"] == "bind":
         if (

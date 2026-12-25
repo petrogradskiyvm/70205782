@@ -408,7 +408,8 @@ def requests_gui(parent,client,role):
             except (ClientError, ValueError) as exc:
                 form.note.setText(str(exc))
         form.add_action("Отозвать доступ", revoke_access)
-    # Запуск полной последовательности выдачи сертификата и применения VPN-допуска.
+    # Запуск полной последовательности выдачи сертификата
+    # и применения VPN-допуска.
     if role == "net":
         form.register(
             "Применить допуск",
@@ -416,6 +417,36 @@ def requests_gui(parent,client,role):
             "/v1/requests/{id}/apply",
             choose=True
         )
+
+        # Повторная сверка существующего активного допуска.
+        # Новый сертификат при выполнении операции не создается.
+        def reconcile():
+            try:
+                # Получение идентификатора выбранной заявки.
+                rid = form.selected()
+                # Сервер повторно проверяет действительность допуска перед постановкой задания.
+                result = client.call(
+                    "POST",
+                    f"/v1/requests/{rid}/reconcile"
+                )
+                form.refresh()
+                if result["state"] == "leased":
+                    form.note.setText(
+                        "Задание сверки уже выполняется."
+                    )
+                else:
+                    form.note.setText(
+                        "Задание сверки активного допуска "
+                        "находится в очереди."
+                    )
+            except (ClientError, ValueError) as exc:
+                form.note.setText(str(exc))
+        # Реальная сверка допуска пока доступна только при работе с учебным стендом.
+        if getattr(client, "url", "") != "demo://local":
+            form.add_action(
+                "Сверить активный допуск",
+                reconcile
+            )
     return form.show_grid()
 
 # Формирование реестра сертификатов с учетом полномочий текущего пользователя.

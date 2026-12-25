@@ -2,13 +2,14 @@
 # Обеспечивает создание, просмотр и согласование версий, разграничение полномочий администраторов и регистрацию
 # соответствующих событий аудита.
 
+from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StrictInt, StrictBool
 
 from uzsv.auth import identity
 from uzsv.db import audit, connect, one, rows
-from uzsv.rules import checked_rule, digest_policy
+from uzsv.rules import CENTRAL, BRANCH, checked_rule, digest_policy
 from uzsv.jobs import enqueue
 
 router = APIRouter(prefix="/v1")
@@ -182,7 +183,7 @@ def apply(pid: int, request: Request):
         """):
             raise HTTPException(
                 409,
-                "Есть незавершённое изменение"
+                "Есть незавершенное изменение"
             )
         # Получение согласованной версии политики.
         item = find_policy(db, pid, "approved")
@@ -245,3 +246,150 @@ def apply(pid: int, request: Request):
             pid
         )
         return {"state": "applying"}
+
+# Получение реестра заданий исполнительным узлам.
+# Просмотр доступен сетевому администратору
+# и администратору информационной безопасности.
+# В реестр не передаются криптографические материалы
+# и внутреннее содержимое заданий.
+
+@router.get("/jobs")
+def job_list(request: Request):
+    with connect() as db:
+        identity(db, request, {"net", "sec"})
+
+        return rows(db, """
+            SELECT id,
+                   request_id,
+                   target,
+                   kind,
+                   state,
+                   attempts,
+                   created_at,
+                   lease_until
+            FROM jobs
+            ORDER BY created_at DESC
+            LIMIT 200
+        """)
+
+
+# Формирование новой версии сетевой политики
+# на основании ранее примененной версии.
+# Откат не изменяет историю уже исполненных политик.
+
+@router.post(
+    "/policies/rollback/{pid}",
+    status_code=201
+)
+def rollback(pid: int, request: Request):
+    with connect() as db:
+        actor = identity(db, request, {"net"})
+
+        # Согласование операции с механизмом применения
+        # версий межплощадочной сетевой политики.
+        db.execute(
+            "SELECT pg_advisory_xact_lock(64032)"
+        )
+
+        # Запрет создания отката при наличии
+        # незавершенного применения другой версии.
+        if one(db, """
+            SELECT id
+            FROM policy_versions
+            WHERE state='applying'
+            LIMIT 1
+        """):
+            raise HTTPException(
+                409,
+                "Сначала завершите сверку "
+                "незаконченной версии"
+            )
+
+        # Нулевая версия соответствует исходной
+        # разрешающей политике учебного стенда.
+        if pid == 0:
+            rule = checked_rule(
+                CENTRAL,
+                BRANCH,
+                443,
+                True
+            )
+
+        else:
+            # Получение параметров ранее примененной версии.
+            prior = find_policy(
+                db,
+                pid,
+                "applied"
+            )
+
+            rule = checked_rule(**{
+                key: prior["spec"][key]
+                for key in (
+                    "source",
+                    "destination",
+                    "port",
+                    "permitted"
+                )
+            })
+
+        # Формирование нового черновика с актуальными
+        # базовыми версиями обоих VPN-шлюзов.
+        restored = draft(
+            db,
+            actor,
+            rule
+        )
+
+        # Регистрация исходной и новой версий политики.
+        audit(
+            db,
+            actor["username"],
+            "policy.rollback.request",
+            f"{pid}/{restored['id']}"
+        )
+
+        return restored
+
+
+# Повторное исполнение задания сетевой политики, завершившегося подтвержденной ошибкой.
+# Используется существующий идентификатор задания.
+@router.post(
+    "/jobs/{jid}/retry",
+    status_code=202
+)
+def retry(jid: UUID, request: Request):
+    with connect() as db:
+        actor = identity(db, request, {"net"})
+        # Повтор допускается только для ошибочного задания незавершенной политики, подтверждение которой еще не получено.
+        job = one(db, """
+            UPDATE jobs AS j
+            SET state='queued',
+                lease_until=NULL,
+                result=NULL
+            FROM policy_receipts AS r
+            JOIN policy_versions AS p
+                ON p.id=r.version
+            WHERE j.id=%s
+              AND j.state='error'
+              AND j.kind='policy'
+              AND r.job_id=j.id
+              AND r.target=j.target
+              AND r.seen_at IS NULL
+              AND p.state='applying'
+            RETURNING j.id, j.state
+        """, (jid,))
+        if not job:
+            raise HTTPException(
+                409,
+                "Повтор недоступен для текущего "
+                "состояния задания"
+            )
+        # Регистрация повторной постановки задания.
+        audit(
+            db,
+            actor["username"],
+            "job.retry",
+            jid
+        )
+        return job
